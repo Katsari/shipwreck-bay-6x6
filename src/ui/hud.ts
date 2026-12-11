@@ -59,13 +59,30 @@ export function createHud(
       </div>
     </div>
 
-    <div class="hud-keys" aria-label="Controls">
-      <span><kbd>WASD</kbd> Drive</span>
-      <span><kbd>Shift</kbd> PSI</span>
-      <span><kbd>Space</kbd> Diff</span>
-      <span><kbd>C</kbd> <em id="hud-cam">Chase</em></span>
-      <span><kbd>R</kbd> Reset</span>
-      <span><kbd>Tab</kbd> Lab</span>
+    <div class="hud-controls" id="hud-controls">
+      <div class="controls-popover" id="hud-controls-pop" role="region" aria-label="Controls" hidden>
+        <div class="controls-row"><kbd>WASD</kbd><span>Drive</span></div>
+        <div class="controls-row"><kbd>Shift</kbd><span>Tire PSI</span></div>
+        <div class="controls-row"><kbd>Space</kbd><span>Diff Lock</span></div>
+        <div class="controls-row"><kbd>C</kbd><span>Camera (<em id="hud-cam">Chase</em>)</span></div>
+        <div class="controls-row"><kbd>F</kbd><span>Flip Upright</span></div>
+        <div class="controls-row"><kbd>R</kbd><span>Reset Run</span></div>
+        <div class="controls-row"><kbd>H</kbd><span>Hide HUD</span></div>
+        <div class="controls-row"><kbd>Tab</kbd><span>Lab Pane</span></div>
+      </div>
+      <button
+        class="controls-toggle"
+        id="hud-controls-btn"
+        type="button"
+        aria-expanded="false"
+        aria-controls="hud-controls-pop"
+      >
+        <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+          <rect x="1.5" y="3.5" width="13" height="9" rx="2" />
+          <path d="M4.5 6.5h1M7.5 6.5h1M10.5 6.5h1M5 9.5h6" stroke-linecap="round" />
+        </svg>
+        <span>Controls</span>
+      </button>
     </div>
 
     <div class="finish-overlay" id="hud-finish" role="dialog" aria-modal="true" aria-labelledby="fin-title" hidden>
@@ -99,6 +116,9 @@ export function createHud(
   const elFloat = container.querySelector('#hud-float') as HTMLElement;
   const elAir = container.querySelector('#hud-air') as HTMLElement;
   const elCam = container.querySelector('#hud-cam') as HTMLElement;
+  const elControlsWrap = container.querySelector('#hud-controls') as HTMLElement;
+  const elControlsBtn = container.querySelector('#hud-controls-btn') as HTMLButtonElement;
+  const elControlsPop = container.querySelector('#hud-controls-pop') as HTMLElement;
   const elFinish = container.querySelector('#hud-finish') as HTMLElement;
   const elFinTitle = container.querySelector('#fin-title') as HTMLElement;
   const elFinScore = container.querySelector('#fin-score') as HTMLElement;
@@ -107,6 +127,26 @@ export function createHud(
   const elRetry = container.querySelector('#fin-retry') as HTMLButtonElement;
 
   let shownFinish = false;
+  let hudHidden = false;
+  let controlsOpen = false;
+
+  const setControlsOpen = (open: boolean) => {
+    controlsOpen = open;
+    elControlsPop.hidden = !open;
+    elControlsBtn.setAttribute('aria-expanded', String(open));
+    elControlsBtn.classList.toggle('is-open', open);
+  };
+
+  elControlsBtn.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    setControlsOpen(!controlsOpen);
+  });
+
+  window.addEventListener('pointerdown', (ev) => {
+    if (controlsOpen && !elControlsWrap.contains(ev.target as Node)) {
+      setControlsOpen(false);
+    }
+  });
 
   const dismissToContinue = () => {
     shownFinish = false;
@@ -125,10 +165,22 @@ export function createHud(
     if (shownFinish && ev.key === 'Escape') {
       ev.preventDefault();
       dismissToContinue();
+    } else if (controlsOpen && ev.key === 'Escape') {
+      ev.preventDefault();
+      setControlsOpen(false);
+    } else if (!ev.repeat && ev.key === '?') {
+      setControlsOpen(!controlsOpen);
     }
   });
 
   return {
+    toggle() {
+      hudHidden = !hudHidden;
+      if (hudHidden && controlsOpen) setControlsOpen(false);
+      container.classList.toggle('hud-hidden', hudHidden);
+      container.setAttribute('aria-hidden', String(hudHidden));
+    },
+
     update(rover: AmphibiousRover, game: EstuaryGame, camMode: CameraMode) {
       if (game.mode === 'freeride') {
         elTarget.textContent = 'Freeride';

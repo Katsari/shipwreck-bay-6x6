@@ -5,6 +5,7 @@ export interface InputCallbacks {
   onFlipUpright(): void;
   onReset(): void;
   onToggleLab(): void;
+  onToggleHud(): void;
   onUserInteract(): void;
 }
 
@@ -31,6 +32,8 @@ export function createInputController(callbacks: InputCallbacks) {
       callbacks.onFlipUpright();
     } else if (e.code === 'KeyR') {
       callbacks.onReset();
+    } else if (e.code === 'KeyH') {
+      callbacks.onToggleHud();
     }
   };
 

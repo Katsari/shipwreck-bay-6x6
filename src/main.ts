@@ -81,21 +81,6 @@ async function boot() {
     onReset: () => scene.resetRun(),
   });
 
-  const input = createInputController({
-    onCycleCamera: () => {
-      const idx = (camOrder.indexOf(scene.getCameraMode()) + 1) % camOrder.length;
-      scene.setCameraMode(camOrder[idx]);
-    },
-    onFlipUpright: () => {
-      scene.rover.flipUpright(scene.field);
-    },
-    onReset: () => scene.resetRun(),
-    onToggleLab: () => lab.toggle(),
-    onUserInteract: () => {
-      void audio.unlock();
-    },
-  });
-
   const hud = createHud(
     hudEl,
     () => {
@@ -108,6 +93,22 @@ async function boot() {
       scene.game.continueExploring();
     },
   );
+
+  const input = createInputController({
+    onCycleCamera: () => {
+      const idx = (camOrder.indexOf(scene.getCameraMode()) + 1) % camOrder.length;
+      scene.setCameraMode(camOrder[idx]);
+    },
+    onFlipUpright: () => {
+      scene.rover.flipUpright(scene.field);
+    },
+    onReset: () => scene.resetRun(),
+    onToggleLab: () => lab.toggle(),
+    onToggleHud: () => hud.toggle(),
+    onUserInteract: () => {
+      void audio.unlock();
+    },
+  });
 
   let paused = document.hidden;
   document.addEventListener('visibilitychange', () => {
