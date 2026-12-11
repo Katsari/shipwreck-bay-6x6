@@ -338,8 +338,9 @@ export function createWaterMudSim(root: TgpuRoot, seed = 1337) {
         wheelScratch[o + 0] = w.worldX;
         wheelScratch[o + 1] = w.worldZ;
         wheelScratch[o + 2] = rover.tireMode.width * 0.95;
+        const effSink = w.grounded ? Math.max(0.065, w.sinkage) : 0;
         wheelScratch[o + 3] = w.grounded
-          ? w.sinkage * (speed * 0.08 + w.slipRatio * 0.45) * dt * 1.4
+          ? effSink * (0.28 + speed * 0.14 + w.slipRatio * 0.55) * dt * 2.4
           : 0;
         wheelScratch[o + 4] = w.slipRatio;
         wheelScratch[o + 5] = w.waterDepth > 0.02 ? Math.min(1.5, speed * 0.2 + Math.abs(w.angularVel) * 0.05) : 0;

@@ -242,8 +242,8 @@ export function createEstuaryRender(
 
       // Broad organic moisture variation so sand -> damp sand -> mud transitions feather naturally (zero hard lines!)
       const moisture = std.saturate(v.sim.z + (nMacro - 0.5) * 0.32 + (nMed - 0.5) * 0.18);
-      const rut = std.saturate(-v.sim.x * 6.8);
-      const berm = std.saturate(v.sim.x * 7.0);
+      const rut = std.saturate(-v.sim.x * 11.5);
+      const berm = std.saturate(v.sim.x * 8.5);
 
       // Wet micro-puddles in mudflats and inside depressed tire ruts (only where soil is genuinely wet, never on dry grass!)
       const puddleNoise = perlin2d.sample(std.mul(0.48, xz)) * 0.5 + 0.5;
@@ -311,19 +311,22 @@ export function createEstuaryRender(
         (1 - std.smoothstep(116.0, 122.0, v.world.z));
       albedo = std.mix(albedo, TRACK_DIRT, onTrack * 0.85);
 
-      // Darken carved ruts with crisp chevron lug contrast (subtle earthy crushed-grass track on dry upland turf)
+      // Blend matte crushed-earth dirt under tire tracks on grass/dunes (realistic off-road tracks, never wet puddles!)
+      albedo = std.mix(albedo, TRACK_DIRT, rut * std.max(duneTurf, marshTop) * 0.62);
+
+      // Darken carved ruts with crisp chevron lug contrast on dry sand, grass, and wet mud
       const lugMark = (std.sin(xz.x * 16.0 + xz.y * 16.0) * 0.5 + 0.5) * rut * detailFade;
-      const rutDarken = std.mix(d.f32(0.16), d.f32(0.42), std.smoothstep(0.15, 0.55, moisture));
+      const rutDarken = std.mix(d.f32(0.24), d.f32(0.44), std.smoothstep(0.15, 0.55, moisture));
       const grain =
         1 +
         nGrit * 0.12 +
         (nFine - 0.5) * 0.09 -
         rut * rutDarken -
-        lugMark * 0.11 -
+        lugMark * 0.14 -
         inPuddle * 0.14 -
         meniscus * 0.07 +
         berm * 0.08;
-      albedo = std.mul(std.clamp(grain, 0.44, 1.18), albedo);
+      albedo = std.mul(std.clamp(grain, 0.42, 1.18), albedo);
 
       // Sunlit golden sandbed caustics dancing beneath crystal-clear shallow water (fade out cleanly at night)
       const sunIntT = std.smoothstep(0.28, 0.65, shading.settings().sunIntensity);
