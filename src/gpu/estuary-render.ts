@@ -202,11 +202,11 @@ export function createEstuaryRender(
 
       const dx = mudAt(ix + 1, iz) - mudAt(ix - 1, iz);
       const dz = mudAt(ix, iz + 1) - mudAt(ix, iz - 1);
-      // Separate mud-displacement gradient (state.x - baseH) with clamped boost for crisp 3D-lit rut walls & berms
+      // Separate mud-displacement gradient (state.x - baseH) with strong clamped boost for deep 3D-lit rut walls & berms
       const dispDx = dispAt(ix + 1, iz) - dispAt(ix - 1, iz);
       const dispDz = dispAt(ix, iz + 1) - dispAt(ix, iz - 1);
-      const rutBoostX = std.clamp(dispDx * 2.8, d.f32(-0.90), d.f32(0.90));
-      const rutBoostZ = std.clamp(dispDz * 2.8, d.f32(-0.90), d.f32(0.90));
+      const rutBoostX = std.clamp(dispDx * 3.4, d.f32(-1.10), d.f32(1.10));
+      const rutBoostZ = std.clamp(dispDz * 3.4, d.f32(-1.10), d.f32(1.10));
       const normal = std.normalize(d.vec3f(-(dx + rutBoostX), d.f32(2 * CELL_SIZE), -(dz + rutBoostZ)));
 
       return TerrainVertex({
@@ -280,8 +280,8 @@ export function createEstuaryRender(
 
       // Broad organic moisture variation so sand -> damp sand -> mud transitions feather naturally (zero hard lines!)
       const moisture = std.saturate(v.sim.z + (nMacro - 0.5) * 0.30 + (nMed - 0.5) * 0.16);
-      const rut = std.saturate(-v.sim.x * 11.5);
-      const berm = std.saturate(v.sim.x * 8.5);
+      const rut = std.saturate(-v.sim.x * 13.5);
+      const berm = std.saturate(v.sim.x * 9.5);
 
       // Wet micro-puddles in mudflats, depressed tire ruts, AND damp ripple troughs (wet troughs / dry crests!)
       const puddleNoise = perlin2d.sample(std.mul(0.48, xz)) * 0.5 + 0.5;
@@ -361,20 +361,18 @@ export function createEstuaryRender(
       const blowoutFine = perlin2d.sample(std.add(std.mul(0.105, xz), d.vec2f(9.1, -3.5))) * 0.5 + 0.5;
       const bareField = blowoutNoise * 0.68 + blowoutFine * 0.32;
       // Bay-facing (-Z) steeper lower dune flanks expose clean bright dry sand right under the marram crowns
+      // (strictly on sloped flanks — NEVER punch flat bare sand holes on grassy hilltops!)
       const bayFacing = std.saturate(-v.normal.z * 2.2);
       const slipFaceBlowout =
         bayFacing *
-        std.smoothstep(0.04, 0.16, slope) *
+        std.smoothstep(0.06, 0.18, slope) *
         std.smoothstep(0.45, 1.15, v.world.y) *
-        (1.0 - std.smoothstep(3.4, 5.4, v.world.y)) *
-        std.smoothstep(0.18, 0.44, bareField);
+        (1.0 - std.smoothstep(3.4, 5.2, v.world.y)) *
+        std.smoothstep(0.20, 0.46, bareField);
       const sandBlowout = std.saturate(
         std.max(
           slipFaceBlowout,
-          std.max(
-            std.smoothstep(0.08, 0.21, slope) * std.smoothstep(0.46, 0.62, bareField),
-            std.smoothstep(0.60, 0.74, bareField) * std.smoothstep(1.1, 2.4, v.world.y),
-          ),
+          std.smoothstep(0.11, 0.24, slope) * std.smoothstep(0.50, 0.66, bareField),
         ),
       );
       const duneZone = std.smoothstep(23.0, 31.0, v.world.z);
@@ -432,16 +430,16 @@ export function createEstuaryRender(
         (1 - std.smoothstep(116.0, 122.0, v.world.z));
       albedo = std.mix(albedo, TRACK_DIRT, onTrack * 0.85);
 
-      // Blend matte crushed-earth dirt under tire tracks on grass/dunes, and darker damp sub-sand inside sand ruts!
+      // Blend matte crushed-earth dirt under tire tracks on grass/dunes, and darker damp sub-sand inside deep sand ruts!
       const isSand = (1 - marshTop) * (1 - duneTurf) * (1 - cliffMask);
-      albedo = std.mix(albedo, TRACK_DIRT, rut * std.max(duneTurf, marshTop) * 0.62);
-      albedo = std.mix(albedo, SUB_SAND, rut * isSand * 0.58);
-      // Lighten dry crumbly sand pushed onto berm shoulders
-      albedo = std.mix(albedo, SAND_WARM, berm * isSand * (1 - moisture * 0.7) * 0.34);
+      albedo = std.mix(albedo, TRACK_DIRT, rut * std.max(duneTurf, marshTop) * 0.70);
+      albedo = std.mix(albedo, SUB_SAND, rut * isSand * 0.72);
+      // Lighten dry crumbly sand pushed onto raised berm shoulders
+      albedo = std.mix(albedo, SAND_WARM, berm * isSand * (1 - moisture * 0.7) * 0.42);
 
-      // Darken carved ruts with crisp chevron lug contrast + subtle dry-sand ripple trough micro-occlusion
+      // Darken carved ruts with crisp chevron lug contrast + deep crevice occlusion
       const lugMark = (std.sin(xz.x * 16.0 + xz.y * 16.0) * 0.5 + 0.5) * rut * detailFade;
-      const rutDarken = std.mix(d.f32(0.28), d.f32(0.46), std.smoothstep(0.15, 0.55, moisture));
+      const rutDarken = std.mix(d.f32(0.38), d.f32(0.58), std.smoothstep(0.15, 0.55, moisture));
       const drySandMask = isSand * (1.0 - moisture * 0.75) * (1.0 - inPuddle) * detailFade;
       const rippleAO = (rCrest * 0.04 - inTrough * 0.11) * drySandMask;
       const grain =
@@ -450,11 +448,11 @@ export function createEstuaryRender(
         (nFine - 0.5) * 0.09 +
         rippleAO -
         rut * rutDarken -
-        lugMark * 0.16 -
+        lugMark * 0.20 -
         inPuddle * 0.14 -
         meniscus * 0.07 +
-        berm * 0.10;
-      albedo = std.mul(std.clamp(grain, 0.40, 1.20), albedo);
+        berm * 0.14;
+      albedo = std.mul(std.clamp(grain, 0.30, 1.24), albedo);
 
       const cloudShadT = cloudShadowAt(xz, params.$.time);
 
@@ -503,7 +501,7 @@ export function createEstuaryRender(
       if (rut > 0.01 && detailFade > 0.02) {
         const cA = std.cos(xz.x * 16.0 + xz.y * 16.0) * 0.6;
         const cB = std.cos(xz.x * 16.0 - xz.y * 16.0) * 0.4;
-        const lugS = 16.0 * 0.034 * rut * detailFade;
+        const lugS = 16.0 * 0.048 * rut * detailFade;
         dHx += (cA + cB) * lugS;
         dHz += (cA - cB) * lugS;
       }
@@ -539,12 +537,14 @@ export function createEstuaryRender(
       });
       let lit = shading.shade(mat, pt);
 
-      // Drifting cumulus cloud shadows + subtle crystalline quartz sand-grain sun sparkles
+      // Subtle warm sand bounce-light in shaded dry sand hollows so shaded sand stays golden-taupe (NEVER icy sky-blue!)
       const sunSettingsT = shading.settings();
       const sunDirT = std.normalize(sunSettingsT.sunDirection);
       const sunIntH = sunSettingsT.sunIntensity;
       const isDayOrSunset = std.smoothstep(0.28, 0.55, sunIntH);
       const sunElev = sunDirT.y;
+      const sandShadeMask = isSand * (1.0 - moisture * 0.65) * (1.0 - std.saturate(std.dot(nrm, sunDirT))) * isDayOrSunset;
+      lit = std.add(lit, std.mul(sandShadeMask * 0.085, d.vec3f(0.95, 0.78, 0.48)));
 
       // Subtle view-dependent crystalline quartz sparkles on sunlit dry/damp sand grains
       const sandGlintMask = isSand * (1.0 - std.smoothstep(0.02, 0.09, v.sim.y)) * detailFade * isDayOrSunset * (1.0 - cloudShadT * 0.75);

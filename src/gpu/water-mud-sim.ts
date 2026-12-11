@@ -147,17 +147,17 @@ export function createWaterMudSim(root: TgpuRoot, seed = 1337) {
         if (!onSlip && sinkRate > 0.0001) {
           if (dist < rad) {
             const normR = dist / rad;
-            const falloff = 1 - normR * normR;
-            const newMud = std.max(baseY - 0.52, st.x - sinkRate * falloff);
+            const falloff = std.pow(1.0 - normR * normR, 0.82);
+            const newMud = std.max(baseY - 0.42, st.x - sinkRate * falloff);
             st.x = newMud;
             // Only force pore water to the surface when the soil is actually damp (tidal mud/sand, NEVER dry upland grass!)
             if (st.z > 0.28) {
-              st.z = std.min(1.0, st.z + falloff * 0.10);
+              st.z = std.min(1.0, st.z + falloff * 0.14);
             }
           } else {
             const t = (dist - rad) / (rad * 1.2);
-            const berm = std.sin(t * 3.14159) * sinkRate * 0.28;
-            st.x = std.min(baseY + 0.28, st.x + berm);
+            const berm = std.sin(t * 3.14159) * sinkRate * 0.26;
+            st.x = std.min(baseY + 0.18, st.x + berm);
           }
         }
 
@@ -289,6 +289,9 @@ export function createWaterMudSim(root: TgpuRoot, seed = 1337) {
       newWater = std.mix(newWater, std.max(d.f32(0), p.tideY + wave - st.x), 0.35);
     } else if (tideTarget > 0.002) {
       newWater = std.mix(newWater, tideTarget, std.min(d.f32(0.08), p.dt * 0.85));
+    } else if (st.x > p.tideY + 0.65 && newWater < 0.03) {
+      // Prevent phantom water film from ever lingering on dry upland hills
+      newWater = d.f32(0);
     }
 
     // 2D horizontal water velocity (m/s)
@@ -321,11 +324,11 @@ export function createWaterMudSim(root: TgpuRoot, seed = 1337) {
       newMoist = std.clamp(std.mix(st.z, nMoist, p.dt * 0.18) - p.dt * 0.008, 0.0, 1.0);
     }
 
-    // Gentle mud slump on very steep carved walls (angle of repose)
+    // Gentle mud slump on very steep carved walls (angle of repose) — preserve deep crisp wheel ruts!
     const avgMud =
       (stateARead.$[iL].x + stateARead.$[iR].x + stateARead.$[iT].x + stateARead.$[iB].x) * 0.25;
     const diff = avgMud - st.x;
-    const slump = std.abs(diff) > 0.16 ? diff * p.dt * 0.35 * (0.3 + newMoist) : d.f32(0);
+    const slump = std.abs(diff) > 0.28 ? diff * p.dt * 0.16 * (0.25 + newMoist) : d.f32(0);
     const newMud = st.x + slump;
 
     stateBMut.$[idx] = d.vec4f(newMud, newWater, newMoist, newSilt);
@@ -417,10 +420,10 @@ export function createWaterMudSim(root: TgpuRoot, seed = 1337) {
         const o = i * 12;
         wheelScratch[o + 0] = w.worldX;
         wheelScratch[o + 1] = w.worldZ;
-        wheelScratch[o + 2] = rover.tireMode.width * 0.95;
-        const effSink = w.grounded ? Math.max(0.065, w.sinkage) : 0;
+        wheelScratch[o + 2] = Math.max(0.58, rover.tireMode.width * 1.35);
+        const effSink = w.grounded ? Math.max(0.11, Math.min(0.24, w.sinkage * 1.25)) : 0;
         wheelScratch[o + 3] = w.grounded
-          ? effSink * (0.28 + speed * 0.14 + w.slipRatio * 0.55) * dt * 2.4
+          ? effSink * (0.32 + speed * 0.16 + w.slipRatio * 0.58) * dt * 3.6
           : 0;
         wheelScratch[o + 4] = w.slipRatio;
         wheelScratch[o + 5] = w.waterDepth > 0.02 ? Math.min(1.5, speed * 0.2 + Math.abs(w.angularVel) * 0.05) : 0;

@@ -318,18 +318,17 @@ export function createCoastalFlora(
       std.smoothstep(0.46, 0.78, bedY) *
       (1.0 - std.smoothstep(0.32, 0.52, slope));
 
-    // 3. Dunes & hills with organic bare pale sand blowouts & bay-facing slip-faces
+    // 3. Dunes & hills with organic bare pale sand blowouts strictly on sloped flanks (never flat hilltop holes!)
     // Leaves ~12% pioneer marram density on slip-faces so isolated tufts poke out of pale sand!
     const bayFacing = std.saturate(-normalZ * 2.2);
     const slipFaceBlowout =
       bayFacing *
-      std.smoothstep(0.04, 0.16, slope) *
+      std.smoothstep(0.06, 0.18, slope) *
       std.smoothstep(0.45, 1.15, bedY) *
-      (1.0 - std.smoothstep(3.4, 5.4, bedY)) *
-      std.smoothstep(0.18, 0.44, bareNoise);
-    const steepBlowout = std.smoothstep(0.08, 0.21, slope) * std.smoothstep(0.46, 0.62, bareNoise);
-    const patchBlowout = std.smoothstep(0.60, 0.74, bareNoise) * std.smoothstep(1.1, 2.4, bedY);
-    const barePocket = std.saturate(std.max(slipFaceBlowout, std.max(steepBlowout, patchBlowout)));
+      (1.0 - std.smoothstep(3.4, 5.2, bedY)) *
+      std.smoothstep(0.20, 0.46, bareNoise);
+    const steepBlowout = std.smoothstep(0.11, 0.24, slope) * std.smoothstep(0.50, 0.66, bareNoise);
+    const barePocket = std.saturate(std.max(slipFaceBlowout, steepBlowout));
 
     const duneMask =
       std.smoothstep(23.0, 31.0, wz) *
