@@ -202,11 +202,11 @@ export function createEstuaryRender(
 
       const dx = mudAt(ix + 1, iz) - mudAt(ix - 1, iz);
       const dz = mudAt(ix, iz + 1) - mudAt(ix, iz - 1);
-      // Separate mud-displacement gradient (state.x - baseH) with strong clamped boost for deep 3D-lit rut walls & berms
+      // Separate mud-displacement gradient (state.x - baseH) with balanced boost for smooth, realistic 3D rut walls & berms
       const dispDx = dispAt(ix + 1, iz) - dispAt(ix - 1, iz);
       const dispDz = dispAt(ix, iz + 1) - dispAt(ix, iz - 1);
-      const rutBoostX = std.clamp(dispDx * 3.4, d.f32(-1.10), d.f32(1.10));
-      const rutBoostZ = std.clamp(dispDz * 3.4, d.f32(-1.10), d.f32(1.10));
+      const rutBoostX = std.clamp(dispDx * 2.5, d.f32(-0.80), d.f32(0.80));
+      const rutBoostZ = std.clamp(dispDz * 2.5, d.f32(-0.80), d.f32(0.80));
       const normal = std.normalize(d.vec3f(-(dx + rutBoostX), d.f32(2 * CELL_SIZE), -(dz + rutBoostZ)));
 
       return TerrainVertex({
@@ -375,16 +375,23 @@ export function createEstuaryRender(
           std.smoothstep(0.11, 0.24, slope) * std.smoothstep(0.50, 0.66, bareField),
         ),
       );
-      const duneZone = std.smoothstep(23.0, 31.0, v.world.z);
-      const duneTurf =
+      const duneZone = std.smoothstep(23.0, 31.0, v.world.z + (nMacro - 0.5) * 6.0);
+      // Keep green dune turf strictly inside the 3D grass shell bounds (SHELL_EXTENT = 158) and away from steep bare sand faces
+      const inGrassBounds =
+        (1.0 - std.smoothstep(144.0, 154.0, std.abs(v.world.x))) *
+        (1.0 - std.smoothstep(144.0, 154.0, std.abs(v.world.z)));
+      const rawDuneTurf =
         std.max(
           duneZone *
-            std.smoothstep(1.15, 2.05, v.world.y) *
+            std.smoothstep(1.25, 2.15, v.world.y) *
             (1 - moisture) *
-            (1 - std.smoothstep(0.36, 0.56, slope)),
+            (1 - std.smoothstep(0.26, 0.42, slope)),
           rightBankTurf * 0.90,
         ) *
-        (1 - sandBlowout);
+        (1 - sandBlowout) *
+        inGrassBounds;
+      // Only paint green turf soil deep under dense 3D grass so sparse edges & bare dunes stay 100% pure coastal sand!
+      const duneTurf = std.smoothstep(0.32, 0.78, rawDuneTurf);
 
       const headlandHigh = std.smoothstep(2.4, 6.2, v.world.y);
       const pasturePatch = perlin2d.sample(std.add(std.mul(0.024, xz), d.vec2f(3.7, -5.2))) * 0.5 + 0.5;
@@ -430,16 +437,21 @@ export function createEstuaryRender(
         (1 - std.smoothstep(116.0, 122.0, v.world.z));
       albedo = std.mix(albedo, TRACK_DIRT, onTrack * 0.85);
 
-      // Blend matte crushed-earth dirt under tire tracks on grass/dunes, and darker damp sub-sand inside deep sand ruts!
+      // Blend matte crushed-earth dirt under tire tracks on grass/dunes; on sand, only darken richly when wet!
       const isSand = (1 - marshTop) * (1 - duneTurf) * (1 - cliffMask);
+      const rutWetness = std.smoothstep(0.08, 0.55, moisture);
       albedo = std.mix(albedo, TRACK_DIRT, rut * std.max(duneTurf, marshTop) * 0.70);
-      albedo = std.mix(albedo, SUB_SAND, rut * isSand * 0.72);
+      albedo = std.mix(albedo, SUB_SAND, rut * isSand * (0.14 + rutWetness * 0.56));
       // Lighten dry crumbly sand pushed onto raised berm shoulders
-      albedo = std.mix(albedo, SAND_WARM, berm * isSand * (1 - moisture * 0.7) * 0.42);
+      albedo = std.mix(albedo, SAND_WARM, berm * isSand * (1 - moisture * 0.7) * 0.34);
 
-      // Darken carved ruts with crisp chevron lug contrast + deep crevice occlusion
-      const lugMark = (std.sin(xz.x * 16.0 + xz.y * 16.0) * 0.5 + 0.5) * rut * detailFade;
-      const rutDarken = std.mix(d.f32(0.38), d.f32(0.58), std.smoothstep(0.15, 0.55, moisture));
+      // Dry sand ruts get subtle warm crease AO & grain-softened tread; damp/wet sand holds crisp staggered off-road lug blocks!
+      const lugA = std.sin(xz.x * 18.0 + xz.y * 12.0) * 0.5 + 0.5;
+      const lugB = std.sin(xz.x * 12.0 - xz.y * 18.0) * 0.5 + 0.5;
+      const treadCrisp = 0.24 + rutWetness * 0.76; // dry loose sand crumbles and softens the lug imprint; damp sand holds it sharp
+      const lugMark = std.smoothstep(0.28, 0.78, lugA * 0.55 + lugB * 0.45) * (0.65 + nFine * 0.35) * rut * detailFade * treadCrisp;
+      const rutDarken = std.mix(d.f32(0.08), d.f32(0.42), rutWetness);
+      const lugDarken = std.mix(d.f32(0.05), d.f32(0.16), rutWetness);
       const drySandMask = isSand * (1.0 - moisture * 0.75) * (1.0 - inPuddle) * detailFade;
       const rippleAO = (rCrest * 0.04 - inTrough * 0.11) * drySandMask;
       const grain =
@@ -448,11 +460,11 @@ export function createEstuaryRender(
         (nFine - 0.5) * 0.09 +
         rippleAO -
         rut * rutDarken -
-        lugMark * 0.20 -
+        lugMark * lugDarken -
         inPuddle * 0.14 -
         meniscus * 0.07 +
-        berm * 0.14;
-      albedo = std.mul(std.clamp(grain, 0.30, 1.24), albedo);
+        berm * 0.09;
+      albedo = std.mul(std.clamp(grain, 0.36, 1.22), albedo);
 
       const cloudShadT = cloudShadowAt(xz, params.$.time);
 
@@ -497,13 +509,13 @@ export function createEstuaryRender(
       const ripScale = (1.18 - moisture * 0.55) * detailFade * isSand * (1.0 - inPuddle * 0.85);
       let dHx = rip.y * ripScale;
       let dHz = rip.z * ripScale;
-      // Analytical directional chevron lug normal inside carved ruts
+      // Analytical staggered off-road lug normal inside carved ruts (softened on dry loose sand, crisp on damp cohesive sand)
       if (rut > 0.01 && detailFade > 0.02) {
-        const cA = std.cos(xz.x * 16.0 + xz.y * 16.0) * 0.6;
-        const cB = std.cos(xz.x * 16.0 - xz.y * 16.0) * 0.4;
-        const lugS = 16.0 * 0.048 * rut * detailFade;
-        dHx += (cA + cB) * lugS;
-        dHz += (cA - cB) * lugS;
+        const cA = std.cos(xz.x * 18.0 + xz.y * 12.0) * 0.55;
+        const cB = std.cos(xz.x * 12.0 - xz.y * 18.0) * 0.45;
+        const lugS = 14.0 * (0.014 + rutWetness * 0.024) * rut * detailFade;
+        dHx += (cA + cB * 0.7) * lugS;
+        dHz += (cA * 0.7 - cB) * lugS;
       }
       // Lightweight near-field micro-grit normal perturbation
       if (detailFade > 0.05) {

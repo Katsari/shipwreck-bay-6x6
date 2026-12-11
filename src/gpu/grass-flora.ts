@@ -331,9 +331,9 @@ export function createCoastalFlora(
     const barePocket = std.saturate(std.max(slipFaceBlowout, steepBlowout));
 
     const duneMask =
-      std.smoothstep(23.0, 31.0, wz) *
+      std.smoothstep(23.0, 31.0, wz + (nExposure - 0.5) * 6.0) *
       std.smoothstep(1.05, 1.85, bedY) *
-      (1.0 - std.smoothstep(0.38, 0.58, slope)) *
+      (1.0 - std.smoothstep(0.30, 0.48, slope)) *
       (1.0 - barePocket * 0.90);
 
     const vegMask = std.saturate(std.max(marshMask, std.max(fgRightMask, duneMask))) * allowed;
