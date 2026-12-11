@@ -131,31 +131,63 @@ export function baseEstuaryHeight(x: number, z: number, seed = 1337): number {
     h -= Math.min(4.5, (edgeDist - 190) * 0.18);
   }
 
-  // Sculpted rolling marram grass dunes along the right shore (-X, z in [24, 150])
-  const rightDuneX = smoothstep(-6, -24, x) * (1 - westSea);
-  const duneBand = smoothstep(24, 48, z) * (1 - northSea) * rightDuneX;
-  const duneRelief = 2.6 + fbm2D(x * 0.044, z * 0.044, seed + 11) * 1.95;
+  // Sculpted rolling marram grass dunes along the right shore (-X, z in [26, 150])
+  // Lower, hummocky coastal sand dunes (2.5-5.5 m) with wind-sculpted bumpy crests matching the reference!
+  const rightDuneX = smoothstep(-7, -22, x) * (1 - westSea);
+  const duneBand = smoothstep(26, 48, z) * (1 - northSea) * rightDuneX;
+  const windWarp = noise2D(x * 0.042, z * 0.042, seed + 17) * 4.8;
+  const duneHummock =
+    Math.sin((x + windWarp) * 0.16) * Math.cos((z - windWarp * 0.5) * 0.14) * 0.72 +
+    (1 - Math.abs(noise2D((x + windWarp) * 0.068, (z - windWarp * 0.4) * 0.068, seed + 29))) * 1.15;
+  const duneRelief = 1.65 + fbm2D(x * 0.052, z * 0.052, seed + 11) * 1.35 + duneHummock;
   h += duneBand * duneRelief;
 
-  // Right-foreground low marram dune bank framing the bottom-right edge (x < -14, z in [-28, -4])
-  const dxRightFg = (x + 28) / 16;
-  const dzRightFg = (z + 15) / 12;
+  // Right-foreground low tufted marram dune bank framing the bottom-right edge (x < -14, z in [-28, -4])
+  const dxRightFg = (x + 26) / 15;
+  const dzRightFg = (z + 14) / 11;
   const rightFgBank = Math.exp(-(dxRightFg * dxRightFg + dzRightFg * dzRightFg));
-  h += smoothstep(0.18, 0.58, rightFgBank) * 1.18 * (1 - outerSea);
+  h += smoothstep(0.16, 0.54, rightFgBank) * 1.35 * (1 - outerSea);
 
-  // Drivable coastal dune overlook & expanded western headland plateau behind the timber slipway
-  const rightOverlook = smoothstep(-16, -54, x) * smoothstep(52, 82, z) * (1 - northSea) * (1 - westSea);
+  // Bridge-island rolling coastal dune hummocks around SLIPWAY.zEnd (x = -25, z = 46):
+  // creates undulating 3-5.5 m sand dunes with a sandy track saddle, NOT a giant smooth mountain!
+  {
+    // Inner-left low dune mound beside the bridge landing
+    const lx = (x + 14.5) / 8.0;
+    const lz = (z - 46.5) / 7.5;
+    const lAsymZ = lz < 0 ? lz * 1.40 : lz * 0.85;
+    const leftKnoll = Math.exp(-(lx * lx + lAsymZ * lAsymZ));
+
+    // Right-flank bumpy dune knoll framing the right side of the ramp
+    const rx = (x + 38.0) / 9.5;
+    const rz = (z - 42.0) / 8.0;
+    const rAsymZ = rz < 0 ? rz * 1.42 : rz * 0.85;
+    const rightKnoll = Math.exp(-(rx * rx + rAsymZ * rAsymZ));
+
+    // Secondary rolling marram hummocks behind the bridge saddle
+    const bx1 = (x + 22.0) / 9.0;
+    const bz1 = (z - 58.0) / 8.5;
+    const backMoundA = Math.exp(-(bx1 * bx1 + bz1 * bz1));
+
+    const bx2 = (x + 54.0) / 11.0;
+    const bz2 = (z - 50.0) / 9.5;
+    const backMoundB = Math.exp(-(bx2 * bx2 + bz2 * bz2));
+
+    h += (leftKnoll * 2.15 + rightKnoll * 2.55 + backMoundA * 1.85 + backMoundB * 2.40) * (1 - outerSea);
+  }
+
+  // Drivable western dune overlook well behind the bridge dunes (kept lower & rolling)
+  const rightOverlook = smoothstep(-20, -56, x) * smoothstep(56, 86, z) * (1 - northSea) * (1 - westSea);
   const headlandMask = rightOverlook;
-  h += rightOverlook * (3.2 + fbm2D(x * 0.025, z * 0.025, seed + 73) * 2.4);
+  h += rightOverlook * (2.6 + fbm2D(x * 0.030, z * 0.030, seed + 73) * 1.85);
 
   // === EXPANDED DRIVABLE LANDMARKS & STEEP JUMPABLE DUNES ===
-  // 1) Steep Dune Kicker #1 right beyond the slipway top (-46, 66): smooth approach, sharp 7.5 m launch crest!
+  // 1) Steep Dune Kicker #1 tucked behind the right-flank bridge dunes (-46, 66): smooth approach, sharp 8 m launch crest!
   {
-    const dx = (x + 46) / 17;
+    const dx = (x + 46) / 18;
     const dz = (z - 66) / 13;
     const asymZ = dz < 0 ? dz * 0.72 : dz * 1.45; // gentler south ramp, steeper north drop-off for big jumps!
     const kicker1 = Math.exp(-(dx * dx + asymZ * asymZ));
-    h += kicker1 * 5.8 * (1 - outerSea);
+    h += kicker1 * 6.5 * (1 - outerSea);
   }
 
   // 2) Steep Dune Bowl & Twin Rim Kickers (-88, 92): banked coastal sand amphitheater (~10 m rim, jumpable crests)
@@ -178,19 +210,16 @@ export function baseEstuaryHeight(x: number, z: number, seed = 1337): number {
     h += megaDune * 8.4 * (1 - outerSea);
   }
 
-  // 4) Northern Coastal Ridge & Steep Jump Saddle (x in [-35, +65], z in [74, 146]): high overlook + launch crests
+  // 4) Far-Left Coastal Headland Ridge (x in [+52, +145], z in [88, 155]):
+  // Leaves the central vista directly behind the shipwreck OPEN to the turquoise estuary & ocean horizon!
   {
-    const ridgeMask =
-      smoothstep(64, 88, z) *
-      (1 - smoothstep(134, 162, z)) *
-      smoothstep(-52, -18, x) *
-      (1 - smoothstep(58, 92, x));
-    const ridgeWave = 4.6 + Math.sin(x * 0.085) * 2.4 + fbm2D(x * 0.032, z * 0.032, seed + 211) * 2.2;
-    // Steep jumpable crest right at (12, 96)
-    const jdx = (x - 12) / 18;
-    const jdz = (z - 96) / 12;
-    const northKicker = Math.exp(-(jdx * jdx + (jdz < 0 ? jdz * 0.75 : jdz * 1.5) ** 2)) * 5.2;
-    h += (ridgeMask * ridgeWave + northKicker) * (1 - outerSea);
+    const farLeftHeadland =
+      smoothstep(86, 118, z) *
+      (1 - smoothstep(144, 168, z)) *
+      smoothstep(48, 82, x) *
+      (1 - smoothstep(138, 168, x));
+    const ridgeWave = 3.8 + Math.sin(x * 0.065) * 1.6 + fbm2D(x * 0.028, z * 0.028, seed + 211) * 1.8;
+    h += farLeftHeadland * ridgeWave * (1 - outerSea);
   }
 
   // 5) Eastern Sandbar Causeway & Outer Reef Dune Island (x ~ 112, z ~ 34): drivable causeway + steep 7.5 m jump dune
@@ -225,25 +254,27 @@ export function baseEstuaryHeight(x: number, z: number, seed = 1337): number {
   const wreckBar = Math.exp(-(dxWreck * dxWreck + dzWreck * dzWreck));
   h += wreckBar * 0.86;
 
-  // Stepped flat-topped saltmarsh grass islands on SCREEN LEFT (+X) with sharp eroded muddy banks
-  const bankWarp = noise2D(x * 0.095, z * 0.095, seed + 401) * 0.085;
-  // Left foreground marsh tongue right beside the turquoise creek
-  const dxM1 = (x - 24) / 16;
-  const dzM1 = (z + 12) / 14;
+  // Stepped flat-topped saltmarsh grass islands on SCREEN LEFT (+X) with crisp tidal-eroded muddy banks
+  const bankWarp =
+    noise2D(x * 0.095, z * 0.095, seed + 401) * 0.082 +
+    noise2D(x * 0.23, z * 0.23, seed + 419) * 0.032;
+  // Left foreground marsh tongue right beside the turquoise creek (brought closer into left frame like reference)
+  const dxM1 = (x - 21) / 15.5;
+  const dzM1 = (z + 11) / 14;
   const m1Raw = Math.exp(-(dxM1 * dxM1 + dzM1 * dzM1)) + bankWarp;
-  const m1Plateau = smoothstep(0.32, 0.42, m1Raw) * 0.86;
+  const m1Plateau = smoothstep(0.32, 0.39, m1Raw) * 0.88;
 
   // Left midground marsh island
-  const dxM2 = (x - 29) / 18;
+  const dxM2 = (x - 27) / 18;
   const dzM2 = (z - 14) / 15;
   const m2Raw = Math.exp(-(dxM2 * dxM2 + dzM2 * dzM2)) + bankWarp;
-  const m2Plateau = smoothstep(0.31, 0.41, m2Raw) * 0.82;
+  const m2Plateau = smoothstep(0.31, 0.38, m2Raw) * 0.84;
 
   // Far-left outer marsh flats
   const dxM3 = (x - 56) / 26;
   const dzM3 = (z - 2) / 28;
   const m3Raw = Math.exp(-(dxM3 * dxM3 + dzM3 * dzM3)) + bankWarp;
-  const m3Plateau = smoothstep(0.30, 0.41, m3Raw) * 0.78;
+  const m3Plateau = smoothstep(0.31, 0.40, m3Raw) * 0.78;
 
   h += Math.max(m1Plateau, m2Plateau, m3Plateau) * (1 - headlandMask * 0.85);
 
@@ -272,13 +303,13 @@ export function baseEstuaryHeight(x: number, z: number, seed = 1337): number {
   const marshCreekZ = 1.5 + Math.sin(x * 0.07) * 3.5;
   const ch3Cut = (1 - smoothstep(2.5, 7.5, Math.abs(z - marshCreekZ))) * smoothstep(4, 16, x);
 
-  // 4) Northern turquoise lagoon bay behind the shipwreck (z ~ 28..56, x in [-16, +26])
+  // 4) Wide open turquoise lagoon bay & sea channel behind the shipwreck (z ~ 28..110, x in [-10, +48])
   const bayCut =
     smoothstep(24, 34, z) *
-    (1 - smoothstep(54, 66, z)) *
-    smoothstep(-20, -6, x) *
-    (1 - smoothstep(18, 36, x)) *
-    0.72;
+    (1 - smoothstep(105, 132, z)) *
+    smoothstep(-12, 2, x) *
+    (1 - smoothstep(32, 54, x)) *
+    0.85;
 
   const channelDepth =
     Math.max(ch1Cut * 0.44, ch2Cut * 0.62, ch3Cut * 0.58, bayCut) *

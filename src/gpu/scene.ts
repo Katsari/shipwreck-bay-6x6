@@ -268,7 +268,7 @@ export async function createEstuaryScene(
   const estuaryRender = createEstuaryRender(root, waterMudSim, sky, noiseCache);
   const roverVis = await createRoverVisual(root, pool);
   const props = createCoastalProps(root, pool, field.beacons, layout, timeUniform, noiseCache, waterMudSim, seed);
-  const flora = createCoastalFlora(root, waterMudSim, noiseCache);
+  const flora = createCoastalFlora(root, waterMudSim, noiseCache, seed);
   const shipwreck = createShipwreck(root, pool, layout.shipwreck, noiseCache);
   const seabirds = createSeabirds(root, pool, timeUniform);
 
@@ -464,6 +464,7 @@ export async function createEstuaryScene(
     scene.add(props.slipwayRenderer),
     scene.add(props.boulderRenderer),
     scene.add(flora.grassDrawing),
+    scene.add(flora.tuftDrawing),
     scene.add(shipwreck.hullRenderer),
     scene.add(shipwreck.cabinRenderer),
     scene.add(shipwreck.partsRenderer),
@@ -791,32 +792,46 @@ export async function createEstuaryScene(
               size: 0.13,
               life: 0.52,
             });
-          } else if (w.grounded && rover.telemetry.grassRustle > 0.15 && speed > 1.2) {
+          } else if (w.grounded && w.grassDensity > 0.20 && speed > 1.4) {
+            // Driving through bay grass: flick crisp chopped olive/straw grass blades instead of sand dust!
+            const backX = -Math.sin(rover.yaw);
+            const backZ = -Math.cos(rover.yaw);
+            const isStraw = (i & 1) === 1;
             spray.burst({
-              count: 2,
-              position: [w.worldX, w.worldY - 0.25, w.worldZ],
-              area: [0.3, 0.1, 0.3],
-              velocity: [-Math.sin(rover.yaw) * 1.6, 0.9, -Math.cos(rover.yaw) * 1.6],
-              scatter: 0.9,
-              color: [0.58, 0.54, 0.36, 0.5],
-              size: 0.24,
-              life: 0.6,
+              count: Math.min(3, 1 + Math.floor(speed * 0.22)),
+              position: [w.worldX + backX * 0.28, w.worldY - 0.28, w.worldZ + backZ * 0.28],
+              area: [0.22, 0.08, 0.22],
+              velocity: [
+                rover.vx * 0.22 + backX * (1.1 + speed * 0.24),
+                0.75 + Math.min(1.1, speed * 0.12),
+                rover.vz * 0.22 + backZ * (1.1 + speed * 0.24),
+              ],
+              scatter: 0.78,
+              color: isStraw ? [0.56, 0.49, 0.26, 0.82] : [0.26, 0.34, 0.15, 0.88],
+              size: 0.10 + w.grassDensity * 0.05,
+              life: 0.44,
+              variance: 0.3,
             });
           }
 
-          // Sunlit dry-sand dust wake behind grounded wheels on dry/damp sand (zero emission underwater/parked/slipway)
+          // Sunlit dry-sand dust wake behind grounded wheels ONLY on exposed sand/dirt (NEVER on grass, water, or slipway!)
+          const sandExposure = Math.max(0, 1.0 - w.grassDensity * 4.5);
           if (
             w.grounded &&
             w.waterDepth < 0.02 &&
             w.moisture <= 0.42 &&
             !w.onSlipway &&
+            sandExposure > 0.05 &&
             speed > 1.2
           ) {
             const dryness = 1.0 - w.moisture / 0.42;
             const speedF = Math.min(1.0, (speed - 1.2) / 9.0);
             const slipF = Math.min(1.0, Math.abs(w.slipRatio) * 1.4);
             const dustIntensity =
-              (0.35 + speedF * 0.65) * (0.65 + slipF * 0.55) * (0.45 + dryness * 0.55);
+              (0.35 + speedF * 0.65) *
+              (0.65 + slipF * 0.55) *
+              (0.45 + dryness * 0.55) *
+              sandExposure;
             const backX = -Math.sin(rover.yaw);
             const backZ = -Math.cos(rover.yaw);
             const sideSign = w.spec.localX < 0 ? -1 : 1;

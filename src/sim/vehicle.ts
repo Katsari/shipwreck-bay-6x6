@@ -48,6 +48,7 @@ export interface WheelState {
   slipRatio: number;
   grounded: boolean;
   onSlipway: boolean;
+  grassDensity: number;
   mudCoat: number; // 0..1 visual mud/dirt coverage on tire
   wetness: number; // 0..1 water carried on tire tread (for wet wood tracks)
 }
@@ -169,6 +170,7 @@ export class AmphibiousRover {
       slipRatio: 0,
       grounded: true,
       onSlipway: false,
+      grassDensity: 0,
       mudCoat: 0,
       wetness: 0,
     }));
@@ -205,6 +207,7 @@ export class AmphibiousRover {
       w.angularVel = 0;
       w.sinkage = 0;
       w.onSlipway = false;
+      w.grassDensity = 0;
       w.mudCoat = 0.15;
       w.wetness = 0.25;
     }
@@ -358,9 +361,10 @@ export class AmphibiousRover {
       w.waterDepth = s.waterDepth;
       w.moisture = onRock ? 0.08 : s.moisture;
       w.onSlipway = s.onSlipway;
+      w.grassDensity = onRock ? 0 : s.grassDensity;
       moistureSum += w.moisture;
       waterDepthSum += s.waterDepth;
-      grassSum += onRock ? 0 : s.grassDensity;
+      grassSum += w.grassDensity;
 
       // Wheel & hull buoyancy (weighted so wheels & lower hull sit realistically IN the water, never hovering)
       const wheelBottomY = wy - w.spec.radius;

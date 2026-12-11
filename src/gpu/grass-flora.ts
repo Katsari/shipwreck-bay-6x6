@@ -2,7 +2,15 @@ import { srgbToLinear } from '@typegpu/color';
 import { cameras, passes, shading, type Environment } from '@typegpu/kit';
 import { perlin2d } from '@typegpu/noise';
 import { d, std, type TgpuRoot } from 'typegpu';
-import { CELL_SIZE, HALF_WORLD, SIM_RES, SLIPWAY, WORLD_SIZE } from '../sim/estuary-field.ts';
+import {
+  baseEstuaryHeight,
+  CELL_SIZE,
+  HALF_WORLD,
+  isOnSlipway,
+  SIM_RES,
+  SLIPWAY,
+  WORLD_SIZE,
+} from '../sim/estuary-field.ts';
 import {
   applyCloudShadow,
   cloudShadowAt,
@@ -25,17 +33,25 @@ const SHELL_INDICES = SHELL_QUADS * 6;
 const SHELL_COUNT = 12;
 const SHELL_EXTENT = 158;
 
-// Reference-matched coastal palette (linear RGB)
-const GRASS_ROOT = srgbToLinear(d.vec3f(0.11, 0.14, 0.06));
-const GRASS_EDGE_WARM = srgbToLinear(d.vec3f(0.46, 0.43, 0.28)); // soft sunlit straw/sand blend at edges
-const MARRAM_OLIVE = srgbToLinear(d.vec3f(0.26, 0.34, 0.16));
-const MARRAM_SAGE = srgbToLinear(d.vec3f(0.23, 0.32, 0.18));
-const MARRAM_STRAW = srgbToLinear(d.vec3f(0.60, 0.55, 0.33));
-const MARRAM_TIP_SUN = srgbToLinear(d.vec3f(0.78, 0.72, 0.47));
-const MARSH_OLIVE = srgbToLinear(d.vec3f(0.26, 0.35, 0.14));
-const MARSH_GOLD = srgbToLinear(d.vec3f(0.58, 0.52, 0.24));
-const GRASS_SSS_OLIVE = srgbToLinear(d.vec3f(0.56, 0.64, 0.22));
-const GRASS_SSS_STRAW = srgbToLinear(d.vec3f(0.88, 0.78, 0.44));
+// Phase 2: Instanced 3D arching marram & coastal rush tufts for spiky sky/sand silhouettes
+const BLADES_PER_TUFT = 7;
+const VERTS_PER_BLADE = 9; // 2 segments (quad = 6 verts) + tapered tip triangle (3 verts)
+const VERTS_PER_TUFT = BLADES_PER_TUFT * VERTS_PER_BLADE;
+const MAX_TUFTS = 2400;
+
+// Reference-matched coastal bay-grass palette (linear RGB: olive-khaki, sea-sage, dried thatch & russet tips)
+const GRASS_ROOT = srgbToLinear(d.vec3f(0.10, 0.12, 0.06));
+const GRASS_EDGE_WARM = srgbToLinear(d.vec3f(0.48, 0.44, 0.29)); // soft sunlit straw/sand blend at edges
+const THATCH_STRAW = srgbToLinear(d.vec3f(0.42, 0.36, 0.21)); // dried coastal thatch in lower dune clumps
+const MARRAM_OLIVE = srgbToLinear(d.vec3f(0.24, 0.30, 0.15));
+const MARRAM_SAGE = srgbToLinear(d.vec3f(0.22, 0.29, 0.17));
+const MARRAM_STRAW = srgbToLinear(d.vec3f(0.58, 0.52, 0.31));
+const MARRAM_TIP_SUN = srgbToLinear(d.vec3f(0.76, 0.69, 0.44));
+const SEED_RUSSET = srgbToLinear(d.vec3f(0.66, 0.52, 0.27)); // warm russet/wheat seed-head crowns
+const MARSH_OLIVE = srgbToLinear(d.vec3f(0.25, 0.32, 0.14));
+const MARSH_GOLD = srgbToLinear(d.vec3f(0.56, 0.49, 0.23));
+const GRASS_SSS_OLIVE = srgbToLinear(d.vec3f(0.54, 0.60, 0.22));
+const GRASS_SSS_STRAW = srgbToLinear(d.vec3f(0.86, 0.75, 0.42));
 
 const GrassParams = d.struct({
   time: d.f32,
@@ -58,10 +74,104 @@ const Seen = d.struct({
   color: d.vec4f,
 });
 
+const TuftInstance = d.struct({
+  posHeight: d.vec4f, // x, baseBedY, z, height
+  style: d.vec4f,     // yaw, spread, biome (0=marram, 1=marsh), seed01
+});
+
+const TuftVertex = d.struct({
+  position: d.vec4f,
+  world: d.vec3f,
+  normal: d.vec3f,
+  blade: d.vec4f, // x = hFrac (0..1), y = biome, z = tone01, w = edgeDist01
+  atmo: d.vec3f,  // x = cloudShad, y = mistAmt, z = flatAmt
+});
+
+function buildHeroTufts(seed = 1337): Array<{ posHeight: d.v4f; style: d.v4f }> {
+  let s = (seed ^ 0x51a7b3) >>> 0;
+  const rand = () => {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+
+  const out: Array<{ posHeight: d.v4f; style: d.v4f }> = [];
+  const tryPlace = (
+    x: number,
+    z: number,
+    minY: number,
+    maxY: number,
+    minH: number,
+    maxH: number,
+    biome: number,
+    maxSlope: number,
+  ) => {
+    if (out.length >= MAX_TUFTS) return false;
+    if (isOnSlipway(x, z)) return false;
+    // Clear of slipway apron
+    if (Math.abs(x - SLIPWAY.x) < SLIPWAY.width * 0.72 && z > SLIPWAY.zStart - 3 && z < SLIPWAY.zEnd + 3) {
+      return false;
+    }
+    // Clear of winding headland dirt track
+    if (z >= SLIPWAY.zEnd - 2 && z <= 118) {
+      const tTrack = Math.max(0, Math.min(1, (z - SLIPWAY.zEnd) / 56));
+      const trackCenterX = SLIPWAY.x - tTrack * 18 + Math.sin(tTrack * 3.1) * 6;
+      if (Math.abs(x - trackCenterX) < 4.6) return false;
+    }
+    const y = baseEstuaryHeight(x, z, seed);
+    if (y < minY || y > maxY) return false;
+    const gx = (baseEstuaryHeight(x + 0.7, z, seed) - y) / 0.7;
+    const gz = (baseEstuaryHeight(x, z + 0.7, seed) - y) / 0.7;
+    const slope = Math.hypot(gx, gz);
+    if (slope > maxSlope) return false;
+
+    const h = minH + rand() * (maxH - minH);
+    const spread = (biome < 0.5 ? 0.42 : 0.30) + rand() * 0.28;
+    out.push({
+      posHeight: d.vec4f(x, y, z, h),
+      style: d.vec4f(rand() * Math.PI * 2, spread, biome, rand()),
+    });
+    return true;
+  };
+
+  // 1) Bridge-island dune crests, flanking knolls & blowout margins (~1350 shaggy marram tufts)
+  let attempts = 0;
+  while (out.length < 1350 && attempts < 14000) {
+    attempts++;
+    const x = -72 + rand() * 68; // [-72, -4]
+    const z = 25 + rand() * 58;  // [25, 83]
+    // Prefer higher dune crests & knoll shoulders so skylines are richly crowned
+    const y = baseEstuaryHeight(x, z, seed);
+    if (y < 1.35 && rand() > 0.22) continue;
+    const crestBoost = Math.min(0.45, Math.max(0, (y - 2.0) * 0.14));
+    tryPlace(x, z, 0.85, 11.5, 0.72 + crestBoost, 1.32 + crestBoost * 0.8, 0.0, 0.72);
+  }
+
+  // 2) Right-foreground tufted dune bank framing the bottom-right corner (~380 marram tufts)
+  attempts = 0;
+  while (out.length < 1730 && attempts < 6000) {
+    attempts++;
+    const x = -38 + rand() * 21; // [-38, -17]
+    const z = -26 + rand() * 29; // [-26, +3]
+    tryPlace(x, z, 0.48, 3.5, 0.62, 1.15, 0.0, 0.58);
+  }
+
+  // 3) Left salt-marsh benches & undercut bank rims (~670 coastal rush & bay-grass tufts)
+  attempts = 0;
+  while (out.length < MAX_TUFTS && attempts < 9000) {
+    attempts++;
+    const x = 10 + rand() * 44;  // [10, 54]
+    const z = -25 + rand() * 62; // [-25, 37]
+    tryPlace(x, z, 0.34, 1.5, 0.44, 0.86, 1.0, 0.38);
+  }
+
+  return out;
+}
+
 export function createCoastalFlora(
   root: TgpuRoot,
   sim: WaterMudSim,
   noiseCache: { inject(): ReturnType<Environment['inject']> },
+  seed = 1337,
 ) {
   const params = root.createUniform(GrassParams, {
     time: 0,
@@ -150,7 +260,7 @@ export function createCoastalFlora(
   };
 
   // Multi-scale coastal vegetation mask & organic height variation
-  const evalVegMask = (wx: number, wz: number, bedY: number, waterDepth: number, slope: number) => {
+  const evalVegMask = (wx: number, wz: number, bedY: number, waterDepth: number, slope: number, normalZ: number) => {
     'use gpu';
     const xz = d.vec2f(wx, wz);
 
@@ -159,7 +269,7 @@ export function createCoastalFlora(
     const nClumpA = perlin2d.sample(std.mul(0.16, xz)) * 0.5 + 0.5;
     const nClumpB = perlin2d.sample(std.add(std.mul(0.38, xz), d.vec2f(11.4, -7.2))) * 0.5 + 0.5;
     const clumpRaw = std.saturate(nClumpA * 0.55 + nClumpB * 0.30 + nExposure * 0.15);
-    const clumpDome = std.pow(clumpRaw, 1.70) * (0.48 + nExposure * 0.82);
+    const clumpDome = std.pow(clumpRaw, 1.55) * (0.45 + nExposure * 0.90);
 
     const nBareA = perlin2d.sample(std.add(std.mul(0.044, xz), d.vec2f(-4.3, 8.7))) * 0.5 + 0.5;
     const nBareB = perlin2d.sample(std.add(std.mul(0.105, xz), d.vec2f(9.1, -3.5))) * 0.5 + 0.5;
@@ -208,20 +318,64 @@ export function createCoastalFlora(
       std.smoothstep(0.46, 0.78, bedY) *
       (1.0 - std.smoothstep(0.32, 0.52, slope));
 
-    // 3. Dunes & hills with organic bare golden sand blowouts & wind-scoured pockets
-    const steepBlowout = std.smoothstep(0.08, 0.22, slope) * std.smoothstep(0.50, 0.66, bareNoise);
-    const patchBlowout = std.smoothstep(0.62, 0.74, bareNoise) * std.smoothstep(1.0, 2.2, bedY);
-    const barePocket = std.saturate(std.max(steepBlowout, patchBlowout));
+    // 3. Dunes & hills with organic bare pale sand blowouts & bay-facing slip-faces
+    // Leaves ~12% pioneer marram density on slip-faces so isolated tufts poke out of pale sand!
+    const bayFacing = std.saturate(-normalZ * 2.2);
+    const slipFaceBlowout =
+      bayFacing *
+      std.smoothstep(0.04, 0.16, slope) *
+      std.smoothstep(0.45, 1.15, bedY) *
+      (1.0 - std.smoothstep(3.4, 5.4, bedY)) *
+      std.smoothstep(0.18, 0.44, bareNoise);
+    const steepBlowout = std.smoothstep(0.08, 0.21, slope) * std.smoothstep(0.46, 0.62, bareNoise);
+    const patchBlowout = std.smoothstep(0.60, 0.74, bareNoise) * std.smoothstep(1.1, 2.4, bedY);
+    const barePocket = std.saturate(std.max(slipFaceBlowout, std.max(steepBlowout, patchBlowout)));
 
     const duneMask =
-      std.smoothstep(19.0, 27.0, wz) *
-      std.smoothstep(0.62, 1.35, bedY) *
+      std.smoothstep(23.0, 31.0, wz) *
+      std.smoothstep(1.05, 1.85, bedY) *
       (1.0 - std.smoothstep(0.38, 0.58, slope)) *
-      (1.0 - barePocket * 0.98);
+      (1.0 - barePocket * 0.90);
 
     const vegMask = std.saturate(std.max(marshMask, std.max(fgRightMask, duneMask))) * allowed;
     const biome = std.saturate(marshMask / std.max(vegMask, 0.001));
     return d.vec4f(vegMask, biome, std.saturate(clumpDome), nExposure);
+  };
+
+  // Ultra-fast 2x2 seamless cellular tussock field (near/mid field only, zero perlin taps!):
+  // returns vec4f(tussockDome01, toCenterX, toCenterZ, clumpHeightVar)
+  const evalTussock = (xz: d.v2f, biome: number) => {
+    'use gpu';
+    const warpX = std.sin(xz.y * 0.92 + xz.x * 0.37) * 0.24;
+    const warpZ = std.cos(xz.x * 0.86 - xz.y * 0.41) * 0.24;
+    const freq = std.mix(d.f32(0.82), d.f32(1.28), biome);
+    const p = std.mul(freq, d.vec2f(xz.x + warpX, xz.y + warpZ));
+    const base = std.floor(std.sub(p, d.vec2f(0.5, 0.5)));
+
+    let minDist = d.f32(9.0);
+    let bestToX = d.f32(0.0);
+    let bestToZ = d.f32(0.0);
+    let bestVar = d.f32(1.0);
+
+    // 2x2 cells surrounding p with jitter in [0.25, 0.75] -> 100% C0 seamless with only 4 hashes
+    for (let oz = 0; oz < 2; oz++) {
+      for (let ox = 0; ox < 2; ox++) {
+        const cell = d.vec2f(base.x + d.f32(ox), base.y + d.f32(oz));
+        const rnd = hash23(cell);
+        const ctr = d.vec2f(cell.x + 0.25 + rnd.x * 0.50, cell.y + 0.25 + rnd.y * 0.50);
+        const toC = std.sub(ctr, p);
+        const dCell = std.length(toC);
+        if (dCell < minDist) {
+          minDist = dCell;
+          bestToX = toC.x;
+          bestToZ = toC.y;
+          bestVar = 0.68 + rnd.z * 0.46;
+        }
+      }
+    }
+
+    const dome = std.smoothstep(0.76, 0.12, minDist);
+    return d.vec4f(dome, bestToX, bestToZ, bestVar);
   };
 
   // Crisp adaptive micro-strand evaluation returning vec3f(hit01, tone, radialSpine01):
@@ -292,17 +446,18 @@ export function createCoastalFlora(
       const terrainNrm = sampleLiveNormal(wx, wz);
       const slope = 1.0 - terrainNrm.y;
 
-      const veg = evalVegMask(wx, wz, bedY, waterDepth, slope);
+      const veg = evalVegMask(wx, wz, bedY, waterDepth, slope, terrainNrm.z);
       const vegMask = veg.x;
       const biome = veg.y;
       const clumpDome = veg.z;
       const nExposure = veg.w;
 
-      // Realistic coastal height: marram dunes reach wheel-hub to fender height (~0.55-1.35 m),
-      // saltmarsh cordgrass reaches mid-wheel height (~0.30-0.62 m)
-      const hillLift = 1.0 + std.clamp((bedY - 1.0) * 0.065, d.f32(0.0), d.f32(0.42));
-      const marramH = (0.32 + clumpDome * 0.96) * hillLift;
-      const marshH = (0.28 + clumpDome * 0.36) * (0.85 + nExposure * 0.35);
+      // Coastal bay-grass heights: tall shaggy marram crowns on dune knolls (~0.42-1.32 m),
+      // dense saltmarsh cordgrass (~0.26-0.58 m) with taller rush tufts (~0.70 m) near undercut marsh rims
+      const hillLift = 1.0 + std.clamp((bedY - 1.0) * 0.06, d.f32(0.0), d.f32(0.36));
+      const marramH = (0.34 + clumpDome * 0.98) * hillLift;
+      const marshRimRush = std.smoothstep(0.025, 0.075, slope) * (1.0 - std.smoothstep(0.08, 0.13, slope)) * 0.18;
+      const marshH = (0.26 + clumpDome * 0.36 + marshRimRush) * (0.85 + nExposure * 0.35);
       const rawMaxH = std.mix(marramH, marshH, biome) * vegMask;
 
       // Live rover footprint bend
@@ -389,17 +544,37 @@ export function createCoastalFlora(
       const toEye = std.sub(cameras.current.$.position, v.world);
       const dist = std.length(toEye);
 
-      // Lay flattened blades sideways along the track / away from rover
-      const archCurve = shellH * shellH * std.mix(d.f32(0.28), d.f32(0.14), biome);
+      // Per-pixel irregular bay-grass tussocks in near/mid field (< 55 m):
+      // Fades smoothly to 0 on distant hills so far dunes stay velvety and fast (60 FPS)!
+      const nearTuss = 1.0 - std.smoothstep(22.0, 52.0, dist);
+      let tussDome = d.f32(0.62);
+      let tussToX = d.f32(0.0);
+      let tussToZ = d.f32(0.0);
+      if (nearTuss > 0.01) {
+        const tuss = evalTussock(v.world.xz, biome);
+        tussDome = std.mix(d.f32(0.62), tuss.x, nearTuss);
+        tussToX = tuss.y * nearTuss;
+        tussToZ = tuss.z * nearTuss;
+        const understoryFloor = std.mix(d.f32(-0.06), std.mix(d.f32(0.42), d.f32(0.48), biome), edgeFrac);
+        const tussockCap = std.saturate(std.mix(understoryFloor, d.f32(1.0), tuss.x) * tuss.w);
+        const effCap = std.mix(d.f32(1.0), std.max(tussockCap, flatAmt * 0.26), nearTuss);
+        if (shellH > effCap) {
+          return true;
+        }
+      }
+
+      // Fountain-style radial splay away from tussock center + coastal wind arch + rover lay-down
+      const archCurve = shellH * shellH * std.mix(d.f32(0.24), d.f32(0.13), biome);
+      const splayAmt = shellH * shellH * std.mix(d.f32(0.20), d.f32(0.10), biome) * (1.0 - flatAmt * 0.8);
       const layX = v.roverBend.x * 0.55 + persistentTrack * 0.35;
       const layZ = v.roverBend.y * 0.55 + persistentTrack * 0.15;
       const sampleXZ = d.vec2f(
-        v.world.x - 0.85 * archCurve * (1.0 - flatAmt * 0.7) - layX * shellH,
-        v.world.z - 0.30 * archCurve * (1.0 - flatAmt * 0.7) - layZ * shellH,
+        v.world.x + tussToX * splayAmt - 0.78 * archCurve * (1.0 - flatAmt * 0.7) - layX * shellH,
+        v.world.z + tussToZ * splayAmt - 0.28 * archCurve * (1.0 - flatAmt * 0.7) - layZ * shellH,
       );
 
       // Keep flattened grass mat dense so bare dirt NEVER peeks through inside tire tracks!
-      const densityBias = std.max(organicEdge, flatAmt * 1.15);
+      const densityBias = std.max(organicEdge * (0.76 + tussDome * 0.28), flatAmt * 1.15);
       const res = evalMicroStrand(sampleXZ, shellH, biome, dist, densityBias);
       return res.x < 0.5;
     },
@@ -427,35 +602,57 @@ export function createCoastalFlora(
       const waterSplash = std.smoothstep(0.002, 0.035, stPx.y);
       const wetness = std.saturate(std.max(stPx.z * 1.15, waterSplash));
 
-      // Match cutout's sample coordinate for crisp per-strand radial spine shading!
-      const archCurve = shellH * shellH * std.mix(d.f32(0.28), d.f32(0.14), biome);
+      // Match cutout's near/mid-field tussock splay & sample coordinate (skipped on distant hills for 60 FPS!)
+      const nearTuss = 1.0 - std.smoothstep(22.0, 52.0, dist);
+      let tussDome = d.f32(0.62);
+      let tussToX = d.f32(0.0);
+      let tussToZ = d.f32(0.0);
+      if (nearTuss > 0.01) {
+        const tuss = evalTussock(v.world.xz, biome);
+        tussDome = std.mix(d.f32(0.62), tuss.x, nearTuss);
+        tussToX = tuss.y * nearTuss;
+        tussToZ = tuss.z * nearTuss;
+      }
+      const archCurve = shellH * shellH * std.mix(d.f32(0.24), d.f32(0.13), biome);
+      const splayAmt = shellH * shellH * std.mix(d.f32(0.20), d.f32(0.10), biome) * (1.0 - flatAmt * 0.8);
       const layX = v.roverBend.x * 0.55 + persistentTrack * 0.35;
       const layZ = v.roverBend.y * 0.55 + persistentTrack * 0.15;
       const sampleXZ = d.vec2f(
-        v.world.x - 0.85 * archCurve * (1.0 - flatAmt * 0.7) - layX * shellH,
-        v.world.z - 0.30 * archCurve * (1.0 - flatAmt * 0.7) - layZ * shellH,
+        v.world.x + tussToX * splayAmt - 0.78 * archCurve * (1.0 - flatAmt * 0.7) - layX * shellH,
+        v.world.z + tussToZ * splayAmt - 0.28 * archCurve * (1.0 - flatAmt * 0.7) - layZ * shellH,
       );
       const edgeFrac = std.smoothstep(0.025, 0.24, maxH);
-      const res = evalMicroStrand(sampleXZ, shellH, biome, dist, std.max(edgeFrac, flatAmt * 1.15));
+      const res = evalMicroStrand(
+        sampleXZ,
+        shellH,
+        biome,
+        dist,
+        std.max(edgeFrac * (0.76 + tussDome * 0.28), flatAmt * 1.15),
+      );
       const tone = res.y;
       const spine = res.z; // 1.0 at blade center spine, 0.0 at blade edge -> crisp anti-blur definition!
 
-      // Reference-matched coastal palette
+      // Reference-matched coastal bay-grass palette: dried lower thatch -> olive/sage body -> wheat/russet crown tips
       const marramGreen = std.mix(MARRAM_OLIVE, MARRAM_SAGE, nPatch * 0.65);
-      const strawMix = std.smoothstep(0.36, 0.86, tone + clumpDome * 0.28);
+      const strawMix = std.smoothstep(0.32, 0.84, tone + clumpDome * 0.24 + tussDome * 0.14);
       const marramBody = std.mix(marramGreen, MARRAM_STRAW, strawMix);
-      const marshBody = std.mix(MARSH_OLIVE, MARSH_GOLD, std.smoothstep(0.40, 0.86, tone));
+      const marshBody = std.mix(MARSH_OLIVE, MARSH_GOLD, std.smoothstep(0.36, 0.84, tone + tussDome * 0.12));
       const bodyCol = std.mix(marramBody, marshBody, biome);
 
       // Warm-feather root color at the sand transition so edge wisps NEVER look like black pepper dots!
       const rootCol = std.mix(GRASS_EDGE_WARM, GRASS_ROOT, edgeFrac);
       let col = std.mix(rootCol, bodyCol, std.smoothstep(0.0, 0.40, shellH));
+      // Dried coastal thatch layer in lower 30% of tall dune marram clumps
+      const thatchAmt = (1.0 - biome) * (1.0 - std.smoothstep(0.08, 0.42, shellH)) * edgeFrac * 0.44;
+      col = std.mix(col, THATCH_STRAW, thatchAmt);
+      // Sun-bleached straw & russet seed-head tips on upper arching blades and tall tussock crowns
       const tipMask = std.smoothstep(0.44, 0.96, shellH);
-      col = std.mix(col, MARRAM_TIP_SUN, tipMask * (0.34 + tone * 0.42));
+      const crownTipCol = std.mix(MARRAM_TIP_SUN, SEED_RUSSET, std.smoothstep(0.55, 0.95, tussDome) * (0.35 + tone * 0.40));
+      col = std.mix(col, crownTipCol, tipMask * (0.36 + tone * 0.42));
 
-      // Crisp per-strand spine highlight + volumetric clump-dome contrast + flattened track shading
+      // Crisp per-strand spine highlight + sculpted tussock-dome contrast + flattened track shading
       const spineContrast = 0.76 + spine * 0.46;
-      col = std.mul((0.72 + clumpDome * 0.44 + windWave * 0.12 * shellH) * spineContrast, col);
+      col = std.mul((0.68 + clumpDome * 0.34 + tussDome * 0.22 + windWave * 0.12 * shellH) * spineContrast, col);
       // Pressed-flat tire tracks darken slightly & shift slightly olive-earthy so tracks read unmistakably
       col = std.mul(1.0 - flatAmt * 0.26, col);
       // Wet grass (from wet tires or pushed water!) darkens deeply into rich saturated emerald-olive
@@ -478,9 +675,10 @@ export function createCoastalFlora(
         uv1: d.vec2f(0),
       });
       const sunVis = shading.sunShare(pt) * (1.0 - cloudShad * 0.72) * std.saturate(sunElev * 3.5);
-      // Lift AO softly at the feathered sand edge so sparse edge tufts blend softly into bright pale sand
-      const rawAo = std.mix(d.f32(0.18), d.f32(1.0), std.pow(shellH, 0.74));
-      const shellAo = std.mix(d.f32(0.62), rawAo, edgeFrac);
+      // Lift AO softly at the feathered sand edge so sparse edge tufts blend softly into bright pale sand,
+      // while deepening crevice shadows between bay-grass tussocks for sculpted sunlight contrast
+      const rawAo = std.mix(d.f32(0.16), d.f32(1.0), std.pow(shellH, 0.74)) * (0.76 + tussDome * 0.28);
+      const shellAo = std.mix(d.f32(0.62), std.saturate(rawAo), edgeFrac);
 
       const ndotl = std.saturate((std.dot(nrm, sunDir) + 0.35) / 1.35);
       const directSun = std.mul(ndotl * sunInt * sunVis * 0.88, sunSet.sunColor);
@@ -513,8 +711,183 @@ export function createCoastalFlora(
     },
   };
 
+  // Phase 2: Instanced 3D Arching Bay-Grass & Marram Tufts for spiky crest & shore silhouettes
+  const heroTufts = buildHeroTufts(seed);
+  const tuftCount = heroTufts.length;
+  const tuftBuf = root
+    .createBuffer(d.arrayOf(TuftInstance, Math.max(1, tuftCount)), heroTufts)
+    .$usage('storage');
+  const tuftRead = tuftBuf.as('readonly');
+
+  const tuftDrawing: passes.Drawing<typeof TuftVertex, d.Infer<typeof Seen>> = {
+    label: 'coastal-3d-bay-tufts',
+    Vertex: TuftVertex,
+    at: (vertexIndex: number, instanceIndex: number) => {
+      'use gpu';
+      const inst = tuftRead.$[instanceIndex];
+      const wx = inst.posHeight.x;
+      const wz = inst.posHeight.z;
+      const baseH = inst.posHeight.w;
+      const baseYaw = inst.style.x;
+      const spread = inst.style.y;
+      const biome = inst.style.z;
+      const seed01 = inst.style.w;
+
+      const bladeIdx = std.intdiv(vertexIndex, d.u32(VERTS_PER_BLADE));
+      const localV = vertexIndex - bladeIdx * d.u32(VERTS_PER_BLADE);
+
+      // Decode 9-vertex curved tapered blade:
+      // tri 0 (0,1,2): (L0, R0, L1), tri 1 (3,4,5): (R0, R1, L1), tri 2 (6,7,8): (L1, R1, Tip)
+      let seg = d.f32(0.0);
+      let side = d.f32(0.0);
+      if (localV === d.u32(0)) {
+        seg = d.f32(0.0);
+        side = d.f32(-1.0);
+      } else if (localV === d.u32(1) || localV === d.u32(3)) {
+        seg = d.f32(0.0);
+        side = d.f32(1.0);
+      } else if (localV === d.u32(2) || localV === d.u32(5) || localV === d.u32(6)) {
+        seg = d.f32(0.54);
+        side = d.f32(-1.0);
+      } else if (localV === d.u32(4) || localV === d.u32(7)) {
+        seg = d.f32(0.54);
+        side = d.f32(1.0);
+      } else {
+        seg = d.f32(1.0);
+        side = d.f32(0.0);
+      }
+
+      const st = sampleSimState(wx, wz);
+      const bedY = st.x;
+      const p = params.$;
+
+      // Live rover footprint & persistent tire flattening
+      const rdx = wx - p.roverPosYaw.x;
+      const rdz = wz - p.roverPosYaw.z;
+      const cosR = std.cos(p.roverPosYaw.w);
+      const sinR = std.sin(p.roverPosYaw.w);
+      const lxR = rdx * cosR - rdz * sinR;
+      const lzR = rdx * sinR + rdz * cosR;
+      const boxDist = std.max(std.abs(lxR) - 1.35, std.abs(lzR) - 2.45);
+      const liveFlat = 1.0 - std.smoothstep(-0.25, 1.15, boxDist);
+      const persistentTrack = std.select(d.f32(0.0), st.w, st.y < 0.02);
+      const flatAmt = std.saturate(std.max(liveFlat, persistentTrack));
+
+      // Per-blade azimuth, height variation & graceful fountain arch
+      const bF = d.f32(bladeIdx);
+      const azim = baseYaw + bF * 0.8976 + std.sin(bF * 3.7 + seed01 * 12.0) * 0.24;
+      const dirX = std.cos(azim);
+      const dirZ = std.sin(azim);
+      const perpX = -dirZ;
+      const perpZ = dirX;
+
+      const bladeH = baseH * (0.76 + std.fract(seed01 * 7.3 + bF * 0.37) * 0.42) * (1.0 - flatAmt * 0.78);
+      const rootRad = 0.05 + std.fract(seed01 * 3.1 + bF * 0.61) * 0.14;
+      const halfW = (0.042 + (1.0 - biome) * 0.014) * (1.0 - seg * 0.72);
+
+      // Travelling sea-breeze sway synchronized with shell grass
+      const windPhase = p.time * 1.75 + wx * 0.085 + wz * 0.065 + seed01 * 3.0;
+      const gust = (std.sin(windPhase) * 0.65 + std.sin(windPhase * 2.2 + 1.1) * 0.35) * 0.22;
+      const windScale = 1.0 - flatAmt * 0.85;
+      const swayX = (0.16 + gust) * bladeH * seg * seg * windScale;
+      const swayZ = (0.06 + gust * 0.38) * bladeH * seg * seg * windScale;
+
+      // Radial fountain arch + gentle tip droop
+      const archOut = rootRad + seg * seg * spread * bladeH * (1.0 + flatAmt * 0.65);
+      const droopY = seg * seg * bladeH * 0.22;
+      const world = d.vec3f(
+        wx + dirX * archOut + perpX * side * halfW + swayX,
+        bedY + seg * bladeH - droopY - 0.03,
+        wz + dirZ * archOut + perpZ * side * halfW + swayZ,
+      );
+
+      // Soft upward-tilted coastal blade normal
+      const nrm = std.normalize(d.vec3f(dirX * 0.42 + perpX * side * 0.28, 0.85, dirZ * 0.42 + perpZ * side * 0.28));
+
+      const sunSet = shading.settings();
+      const sunDir = std.normalize(sunSet.sunDirection);
+      const isDay = std.smoothstep(0.28, 0.55, sunSet.sunIntensity);
+      const distV = std.length(std.sub(cameras.current.$.position, world));
+      const cloudShad = cloudShadowAt(d.vec2f(wx, wz), p.time);
+      const mistAmt = coastalMistFactor(world, p.tideY, distV, p.time, sunDir.y, isDay);
+      const tone01 = std.fract(seed01 * 5.7 + bF * 0.29);
+
+      return TuftVertex({
+        position: cameras.toClip(world),
+        world,
+        normal: nrm,
+        blade: d.vec4f(seg, biome, tone01, 1.0 - std.abs(side)),
+        atmo: d.vec3f(cloudShad, mistAmt, flatAmt),
+      });
+    },
+    pixelOf: (v) => {
+      'use gpu';
+      const h = v.blade.x;
+      const biome = v.blade.y;
+      const tone = v.blade.z;
+      const spine = v.blade.w;
+      const cloudShad = v.atmo.x;
+      const mistAmt = v.atmo.y;
+      const flatAmt = v.atmo.z;
+
+      const toEye = std.sub(cameras.current.$.position, v.world);
+      const dist = std.length(toEye);
+      const viewDir = std.div(toEye, dist);
+
+      // Coastal bay-grass palette matching the volumetric shell understory
+      const marramBody = std.mix(MARRAM_OLIVE, MARRAM_STRAW, std.smoothstep(0.25, 0.85, tone + h * 0.25));
+      const marshBody = std.mix(MARSH_OLIVE, MARSH_GOLD, std.smoothstep(0.32, 0.86, tone));
+      const bodyCol = std.mix(marramBody, marshBody, biome);
+      let col = std.mix(GRASS_ROOT, bodyCol, std.smoothstep(0.0, 0.35, h));
+      col = std.mix(col, THATCH_STRAW, (1.0 - biome) * (1.0 - std.smoothstep(0.08, 0.38, h)) * 0.42);
+      const tipCol = std.mix(MARRAM_TIP_SUN, SEED_RUSSET, tone * 0.55);
+      col = std.mix(col, tipCol, std.smoothstep(0.55, 0.98, h) * (0.45 + tone * 0.35));
+      col = std.mul((0.82 + spine * 0.30) * (1.0 - flatAmt * 0.22), col);
+
+      const nrm = std.normalize(v.normal);
+      const sunSet = shading.settings();
+      const sunDir = std.normalize(sunSet.sunDirection);
+      const sunInt = sunSet.sunIntensity;
+      const isDay = std.smoothstep(0.28, 0.55, sunInt);
+      const sunElev = sunDir.y;
+
+      const pt = shading.Point({
+        position: v.world,
+        normal: nrm,
+        view: viewDir,
+        uv: d.vec2f(tone, h),
+        uv1: d.vec2f(0),
+      });
+      const sunVis = shading.sunShare(pt) * (1.0 - cloudShad * 0.72) * std.saturate(sunElev * 3.5);
+      const ao = std.mix(d.f32(0.26), d.f32(1.0), std.pow(h, 0.65));
+      const ndotl = std.saturate((std.dot(nrm, sunDir) + 0.40) / 1.40);
+      const directSun = std.mul(ndotl * sunInt * sunVis * 0.90, sunSet.sunColor);
+      const skyFill = std.mix(d.vec3f(0.10, 0.14, 0.22), d.vec3f(0.40, 0.50, 0.62), isDay);
+      let lit = std.mul(col, std.add(std.mul(ao, skyFill), std.mul(ao, directSun)));
+
+      // Backlit straw translucency on upper arching blade tips
+      const backDot = std.saturate(std.dot(std.mul(-1.0, viewDir), sunDir));
+      const sssAmt = std.smoothstep(0.35, 1.0, h) * (std.pow(backDot, 2.6) * 0.70 + 0.22) * sunVis * sunInt * 0.38;
+      const sssTint = std.mix(GRASS_SSS_OLIVE, GRASS_SSS_STRAW, h * 0.6 + tone * 0.4);
+      lit = std.add(lit, std.mul(sssAmt, std.mul(sssTint, sunSet.sunColor)));
+
+      lit = applyCloudShadow(lit, cloudShad, sunElev, isDay);
+      const mistCol = coastalMistColor(sunDir, sunSet.sunColor, sunInt, viewDir);
+      lit = std.mix(lit, mistCol, mistAmt);
+      return Seen({ color: d.vec4f(lit, 1) });
+    },
+    color: passes.shaded,
+    inject: () => noiseCache.inject(),
+    draw(pass) {
+      if (tuftCount > 0) {
+        pass.draw(VERTS_PER_TUFT, tuftCount);
+      }
+    },
+  };
+
   return {
     grassDrawing,
+    tuftDrawing,
     update(time: number, tideY: number, roverX: number, roverY: number, roverZ: number, roverYaw: number) {
       params.patch({
         time,
@@ -524,6 +897,7 @@ export function createCoastalFlora(
     },
     destroy() {
       shellIndexBuf.destroy();
+      tuftBuf.destroy();
     },
   };
 }

@@ -349,27 +349,44 @@ export function createEstuaryRender(
       albedo = std.mix(albedo, PEAT_BANK, marshBank * 0.94);
       albedo = std.mix(albedo, marshCol, marshTop * 0.97);
 
-      // 3) Rolling marram dune turf & tall steep jumpable coastal dunes with organic bare sand blowouts
+      // 3) Rolling marram dune turf strictly under dense grass caps (NEVER stain exposed beach or blowout sand green!)
       const rightBankTurf =
-        std.smoothstep(-16.5, -23.0, v.world.x) *
-        std.smoothstep(0.42, 0.72, v.world.y) *
+        std.smoothstep(-18.5, -24.5, v.world.x) *
+        std.smoothstep(-30.0, -24.0, v.world.z) *
+        (1.0 - std.smoothstep(-2.0, 4.0, v.world.z)) *
+        std.smoothstep(0.62, 1.05, v.world.y) *
         (1 - moisture);
-      // Organic wind-scoured golden sand blowouts & natural bare pockets on dunes/slopes (matches volumetric grass!)
+      // Organic wind-scoured pale sand blowouts & bay-facing dune slip-faces (matches volumetric bay grass!)
       const blowoutNoise = perlin2d.sample(std.add(std.mul(0.044, xz), d.vec2f(-4.3, 8.7))) * 0.5 + 0.5;
       const blowoutFine = perlin2d.sample(std.add(std.mul(0.105, xz), d.vec2f(9.1, -3.5))) * 0.5 + 0.5;
       const bareField = blowoutNoise * 0.68 + blowoutFine * 0.32;
+      // Bay-facing (-Z) steeper lower dune flanks expose clean bright dry sand right under the marram crowns
+      const bayFacing = std.saturate(-v.normal.z * 2.2);
+      const slipFaceBlowout =
+        bayFacing *
+        std.smoothstep(0.04, 0.16, slope) *
+        std.smoothstep(0.45, 1.15, v.world.y) *
+        (1.0 - std.smoothstep(3.4, 5.4, v.world.y)) *
+        std.smoothstep(0.18, 0.44, bareField);
       const sandBlowout = std.saturate(
         std.max(
-          std.smoothstep(0.10, 0.24, slope) * std.smoothstep(0.56, 0.72, bareField),
-          std.smoothstep(0.68, 0.80, bareField) * std.smoothstep(1.2, 2.6, v.world.y),
+          slipFaceBlowout,
+          std.max(
+            std.smoothstep(0.08, 0.21, slope) * std.smoothstep(0.46, 0.62, bareField),
+            std.smoothstep(0.60, 0.74, bareField) * std.smoothstep(1.1, 2.4, v.world.y),
+          ),
         ),
       );
+      const duneZone = std.smoothstep(23.0, 31.0, v.world.z);
       const duneTurf =
         std.max(
-          std.smoothstep(0.65, 1.45, v.world.y) * (1 - moisture) * (1 - std.smoothstep(0.36, 0.56, slope)),
-          rightBankTurf * 0.88,
+          duneZone *
+            std.smoothstep(1.15, 2.05, v.world.y) *
+            (1 - moisture) *
+            (1 - std.smoothstep(0.36, 0.56, slope)),
+          rightBankTurf * 0.90,
         ) *
-        (1 - sandBlowout * 0.94);
+        (1 - sandBlowout);
 
       const headlandHigh = std.smoothstep(2.4, 6.2, v.world.y);
       const pasturePatch = perlin2d.sample(std.add(std.mul(0.024, xz), d.vec2f(3.7, -5.2))) * 0.5 + 0.5;
