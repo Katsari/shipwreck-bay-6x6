@@ -1,0 +1,41 @@
+{
+  "name": "shipwreck-bay-6x6",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "intent": {
+    "skills": ["typegpu", "@typegpu/kit"]
+  },
+  "description": "Real-time coupled shallow-water, mud terramechanics, and 6x6 amphibious rover experiment in WebGPU.",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "prep:rover": "node scripts/prep-rover.mjs",
+    "test:sim": "tsx --test tests/sim.test.ts",
+    "test:start": "tsx scripts/test-start.ts",
+    "intent:install": "npx @tanstack/intent@latest install"
+  },
+  "dependencies": {
+    "@typegpu/color": "latest",
+    "@typegpu/kit": "latest",
+    "@typegpu/noise": "latest",
+    "@typegpu/sdf": "latest",
+    "meshoptimizer": "latest",
+    "tweakpane": "^4.0.5",
+    "typegpu": "latest",
+    "wgpu-matrix": "^3.4.0"
+  },
+  "devDependencies": {
+    "@gltf-transform/core": "^4.3.0",
+    "@gltf-transform/extensions": "^4.3.0",
+    "@gltf-transform/functions": "^4.3.0",
+    "@types/node": "^24.0.0",
+    "@webgpu/types": "^0.1.64",
+    "tsx": "^4.19.0",
+    "typescript": "^5.8.0",
+    "unplugin-typegpu": "latest",
+    "vite": "^6.3.0"
+  }
+}

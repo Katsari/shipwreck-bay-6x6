@@ -1,0 +1,598 @@
+import {
+  ao,
+  bloom,
+  cameras,
+  clock,
+  environment,
+  finish,
+  lighting,
+  meshPool,
+  particles,
+  passes,
+  pipelines,
+  shading,
+  taa,
+  targets,
+  tone,
+  type Frame,
+  type Surface,
+} from '@typegpu/kit';
+import { perlin2d } from '@typegpu/noise';
+import { d, std, tgpu, type TgpuRoot } from 'typegpu';
+import { buildWorldPropsLayout } from '../sim/colliders.ts';
+import { CpuEstuaryField, HALF_WORLD } from '../sim/estuary-field.ts';
+import { EstuaryGame, type GameMode } from '../sim/game.ts';
+import { AmphibiousRover, type VehicleInput } from '../sim/vehicle.ts';
+import { createEstuaryRender } from './estuary-render.ts';
+import { createCoastalHeadlands } from './headlands.ts';
+import { createCoastalProps } from './props.ts';
+import { createRoverVisual } from './rover.ts';
+import { createSeabirds } from './seabirds.ts';
+import { createShipwreck } from './shipwreck.ts';
+import { coastalSky, coastalSkyBackdrop } from './sky.ts';
+import { createWaterMudSim, type SimDebugMode } from './water-mud-sim.ts';
+
+export type QualityTier = 'high' | 'ultra';
+export type CameraMode = 'chase' | 'wheel' | 'scout';
+
+export interface SceneSettings {
+  tier: QualityTier;
+  sunHour: number; // 15.8 = crisp late-afternoon coastal raking light
+  tideSpeed: number;
+  mudSoftness: number;
+  waterDrag: number;
+  debugMode: SimDebugMode;
+  gameMode: GameMode;
+  shadows: boolean;
+  occlusion: boolean;
+  taa: boolean;
+  bloom: boolean;
+}
+
+const coastalGrade = (color: d.v3f, _uv: d.v2f) => {
+  'use gpu';
+  // Crisp sunlit coastal color grade: preserve rich blues/greens/yellows with clean contrast
+  const lum = tone.luminance(color);
+  // Subtle saturation lift (vibrance) so sunlit coastal sky, turquoise water, and yellow rover pop naturally
+  const sat = std.mix(d.vec3f(lum), color, d.f32(1.16));
+  // Subtle cool-shadow / warm-sunlight split tone
+  const lMask = std.saturate(lum * 1.5);
+  const split = std.mul(sat, std.mix(d.vec3f(0.96, 0.99, 1.03), d.vec3f(1.03, 1.01, 0.97), lMask));
+  return std.saturate(split);
+};
+
+export async function createEstuaryScene(
+  root: TgpuRoot,
+  surface: Surface,
+  settings: SceneSettings,
+  onBeaconTag: () => void,
+  onImpact: (impulse: number) => void,
+) {
+  const seed = 1337;
+  const field = new CpuEstuaryField(seed);
+  const layout = buildWorldPropsLayout(field.beacons, seed);
+  const rover = new AmphibiousRover(field);
+  const game = new EstuaryGame(field);
+
+  const timeUniform = root.createUniform(d.f32, 0);
+  const noiseCache = perlin2d.staticCache({ root, size: d.vec2u(64, 64) });
+  const pool = meshPool.create(root, {
+    capacity: 64,
+    vertices: 220_000,
+    indices: 520_000,
+    anisotropy: 4,
+  });
+
+  // Camera starts behind-left of the yellow 6x6 rover matching the exact reference composition:
+  // rover in lower-center wading right-forward, saltmarsh islands left, shipwreck dead-center,
+  // beacons + sandbar spit + timber slipway + marram dunes on the right, green headlands far-left.
+  const view = cameras.orbit(root, {
+    size: surface,
+    target: [rover.x - 1.2, rover.y + 1.4, rover.z + 2.5],
+    distance: 11.2,
+    yaw: rover.yaw + Math.PI + 0.36,
+    pitch: 0.22,
+    fov: 0.90,
+    near: 0.25,
+    far: 1800,
+    pitchRange: [0.06, 1.32],
+    distanceRange: [4.5, 95],
+    floor: (x, z) => {
+      const clampedX = Math.max(-HALF_WORLD, Math.min(HALF_WORLD, x));
+      const clampedZ = Math.max(-HALF_WORLD, Math.min(HALF_WORLD, z));
+      const s = field.sample(clampedX, clampedZ, {
+        bedY: 0,
+        waterY: 0,
+        waterDepth: 0,
+        moisture: 0,
+        rutDepth: 0,
+        flowX: 0,
+        flowZ: 0,
+        onSlipway: false,
+        grassDensity: 0,
+      });
+      return Math.max(s.bedY, s.waterY) + 0.8;
+    },
+    damping: 10,
+  });
+
+  // Environment sky (baked 512px time-of-day coastal sky; intensity = 1.0 at midday so sky & clouds stay bright & vivid)
+  const sky = environment.create(root, { size: 512, settings: { intensity: 1.0, blur: 0.01 } });
+
+  const early = targets.create(root, surface, {
+    depth: { format: 'depth32float', scale: 0.5, sampled: true },
+  });
+  const prepass = passes.create(root, early, { depth: passes.depth }).pipe(view.inject());
+  const occlusion = ao.create(root, view, {
+    depth: () => early.textures.depth,
+    temporal: true,
+    settings: { radius: 1.8, power: 2.2 },
+    enabled: () => settings.occlusion,
+  });
+
+  const ambientLight = (material: shading.Material, point: shading.Point) => {
+    'use gpu';
+    return environment.occluded(material, point, ao.at(point.position));
+  };
+
+  const light = lighting.create(root, {
+    shading: { ambient: tgpu.fn(ambientLight).pipe(sky.inject()) },
+    shadow: {
+      eye: view,
+      cascades: 3,
+      far: 160,
+      filter: 9,
+      enabled: () => settings.shadows,
+    },
+  });
+
+  const daylightSource = sky.add(
+    tgpu.fn(coastalSky).pipe(light.inject()).pipe(noiseCache.inject()),
+  );
+
+  let skyNeedsBake = true;
+  const applySun = (hour: number) => {
+    const sunDir = environment.sunAt(hour, 0.86, 0.25); // North Atlantic / Cornish coast
+    const sunElev = sunDir[1];
+    const vis = environment.sunShown(sunDir);
+    const rawCol = environment.sunColor(sunDir);
+
+    // Smooth day / golden-hour / serene moonlit-night lighting curve
+    const dayT = Math.max(0, Math.min(1, (sunElev - 0.06) / 0.34));
+    const duskT = Math.max(0, Math.min(1, (sunElev + 0.04) / 0.16));
+
+    // When the sun sets (vis -> 0), transition smoothly to soft cool silver-blue moonlight
+    const isNight = vis < 0.15;
+    const moonDir: [number, number, number] = [-0.42, 0.54, 0.73];
+    const activeDir: [number, number, number] = isNight ? moonDir : sunDir;
+    const activeCol: [number, number, number] = isNight
+      ? [0.46, 0.62, 0.92]
+      : [rawCol[0] * vis, rawCol[1] * vis, rawCol[2] * vis];
+
+    const sunIntensity = isNight ? 0.26 : (0.35 + duskT * 1.45 + dayT * 0.95) * vis;
+    const skyIntensity = isNight ? 0.55 : 0.55 + duskT * 0.18 + dayT * 0.27;
+    const exposure = isNight ? 1.08 : 1.12 - duskT * 0.12 - dayT * 0.14;
+
+    light.settings.patch({
+      sunDirection: activeDir,
+      sunColor: activeCol,
+      sunIntensity,
+      skyTop: [0.008, 0.015, 0.038],
+      skyBottom: [0.012, 0.018, 0.032],
+    });
+    sky.settings.patch({ intensity: skyIntensity });
+    final.settings.patch({ exposure });
+    skyNeedsBake = true;
+  };
+
+  // Screen targets, TAA, bloom, and final tone-mapped output
+  const screen = targets.create(root, surface, {
+    hdr: { format: 'rgba16float', sampled: true },
+    depth: { format: 'depth24plus', sampled: true },
+  });
+  const aa = taa.create(root, {
+    source: () => screen.textures.hdr,
+    depth: () => screen.textures.depth,
+    camera: view,
+  });
+  const scene = passes
+    .create(
+      root,
+      screen,
+      { hdr: passes.color, depth: passes.depth },
+      { jitter: aa.jitter, shared: { ao: occlusion.part } },
+    )
+    .pipe(view.inject())
+    .beneath(light.inject());
+
+  // Soft particles sample scene depth while depth-testing against it, so they use read-only depthTest
+  const fxPass = passes
+    .create(
+      root,
+      screen,
+      { hdr: passes.color, depth: passes.depthTest },
+      { jitter: aa.jitter },
+    )
+    .pipe(view.inject())
+    .beneath(light.inject());
+
+  const glow = bloom.create(root, {
+    source: aa,
+    settings: { threshold: 1.85, knee: 0.45, spread: 0.9 },
+  });
+  const final = finish.create(root, {
+    format: surface.format,
+    source: aa,
+    glow,
+    tone: tone.neutral,
+    grade: coastalGrade,
+    settings: { exposure: 0.86, vignette: 0.18, glowIntensity: 0.06 },
+  });
+  applySun(settings.sunHour);
+
+  // Coupled GPU shallow-water + mud + silt simulation + distant high-detail coastal headlands
+  const waterMudSim = createWaterMudSim(root, seed);
+  const estuaryRender = createEstuaryRender(root, waterMudSim, sky, noiseCache);
+  const headlands = createCoastalHeadlands(root, pool, noiseCache);
+  const roverVis = await createRoverVisual(root, pool);
+  const props = createCoastalProps(root, pool, field.beacons, layout, timeUniform, noiseCache, seed);
+  const shipwreck = createShipwreck(root, pool, layout.shipwreck, noiseCache);
+  const seabirds = createSeabirds(root, pool, timeUniform);
+
+  // Realistic frothy water spray mist, fine droplets & mud clods (organic Perlin breakup, zero snowflake polygons!)
+  const simClock = clock.fixedStep({ step: 1 / 60 });
+  const spray = particles.create(root, view, {
+    capacity: 3200,
+    step: simClock.step,
+    blend: 'over',
+    settings: { gravity: [0, -10.8, 0], drag: 1.35 },
+    soft: { depth: () => screen.textures.depth, reach: 0.28 },
+    shade: tgpu
+      .fn((particle: d.Infer<typeof particles.Particle>, local: d.v2f) => {
+        'use gpu';
+        const r2 = std.dot(local, local);
+        if (r2 >= 1.0) {
+          return d.vec4f(0);
+        }
+        // Soft asymmetric organic water mist & fine droplets using 2D Perlin noise (never radial sin/cos stars!)
+        const nUv = std.add(
+          std.mul(2.1, local),
+          d.vec2f(particle.seed * 23.7, particle.seed * 13.1),
+        );
+        const n = perlin2d.sample(nUv) * 0.5 + 0.5;
+        const radial = std.pow(1.0 - r2, 1.55);
+        const wisp = std.smoothstep(0.14, 0.78, radial * (0.62 + n * 0.72));
+        const ageT = particle.age / std.max(particle.life, 0.01);
+        const fadeIn = std.smoothstep(0.0, 0.12, ageT);
+        const fadeOut = 1.0 - std.smoothstep(0.35, 1.0, ageT);
+        const alpha = std.saturate(wisp * particle.color.w * fadeIn * fadeOut);
+        return d.vec4f(std.mul(alpha, particle.color.xyz), alpha);
+      })
+      .pipe(noiseCache.inject()),
+  });
+
+  // Register drawings with prepass, shadow cascades, and main scene pass
+  const prepassDrawn = [
+    prepass.add(estuaryRender.terrainDrawing),
+    prepass.add(roverVis.renderer),
+    prepass.add(props.staticRenderer),
+    prepass.add(props.boulderRenderer),
+    prepass.add(shipwreck.hullRenderer),
+    prepass.add(shipwreck.cabinRenderer),
+    prepass.add(shipwreck.partsRenderer),
+  ];
+  const shadowCasters = [
+    light.shadow.add(roverVis.renderer),
+    light.shadow.add(props.staticRenderer),
+    light.shadow.add(props.boulderRenderer),
+    light.shadow.add(shipwreck.hullRenderer),
+    light.shadow.add(shipwreck.cabinRenderer),
+    light.shadow.add(shipwreck.partsRenderer),
+  ];
+  const skyBackdrop = environment.background(
+    tgpu.fn(coastalSkyBackdrop).pipe(sky.inject()).pipe(light.inject()),
+    { label: 'coastal-sky-backdrop' },
+  );
+
+  const sceneDrawn = [
+    scene.add(estuaryRender.terrainDrawing),
+    scene.add(estuaryRender.horizonDrawing),
+    scene.add(headlands.renderer),
+    scene.add(roverVis.renderer),
+    scene.add(props.staticRenderer),
+    scene.add(props.boulderRenderer),
+    scene.add(props.grassRenderer),
+    scene.add(shipwreck.hullRenderer),
+    scene.add(shipwreck.cabinRenderer),
+    scene.add(shipwreck.partsRenderer),
+    scene.add(seabirds.renderer),
+    scene.add(skyBackdrop),
+    scene.add(estuaryRender.waterDrawing),
+  ];
+  const fxDrawn = [fxPass.add(spray.drawing)];
+
+  // Precompile every pipeline before lifting the curtain (zero mid-play stalls)
+  await pipelines.compile([
+    sky,
+    waterMudSim,
+    prepass,
+    occlusion,
+    light,
+    scene,
+    fxPass,
+    spray,
+    aa,
+    glow,
+    final,
+  ]);
+
+  let cameraMode: CameraMode = 'chase';
+  let userOrbitCooldown = 0;
+  let simTime = 0;
+
+  const applySettings = () => {
+    aa.enable(settings.taa);
+    final.settings.patch({ glowIntensity: settings.bloom ? 0.07 : 0 });
+    field.tideSpeed = settings.tideSpeed;
+    rover.mudSoftness = settings.mudSoftness;
+    rover.waterDragScale = settings.waterDrag;
+    game.mode = settings.gameMode;
+  };
+  applySettings();
+
+  const rebakeCadence = clock.cadence({ hz: 10 });
+  const driftSampleScratch = {
+    bedY: 0,
+    waterY: 0,
+    waterDepth: 0,
+    moisture: 0,
+    rutDepth: 0,
+    flowX: 0,
+    flowZ: 0,
+    onSlipway: false,
+    grassDensity: 0,
+  };
+
+  return {
+    field,
+    rover,
+    game,
+    view,
+    applySun,
+    applySettings,
+
+    setCameraMode(mode: CameraMode) {
+      cameraMode = mode;
+      userOrbitCooldown = 0;
+    },
+
+    getCameraMode(): CameraMode {
+      return cameraMode;
+    },
+
+    notifyManualOrbit() {
+      userOrbitCooldown = 2.5;
+    },
+
+    resetRun() {
+      game.reset();
+      rover.reset(field);
+      waterMudSim.reset();
+      roverVis.update(rover);
+      view.goal.target[0] = rover.x - 1.2;
+      view.goal.target[1] = rover.y + 1.4;
+      view.goal.target[2] = rover.z + 2.5;
+      view.goal.yaw = rover.yaw + Math.PI + 0.36;
+      view.goal.pitch = 0.22;
+      view.goal.distance = 11.2;
+      view.jump();
+    },
+
+    record(frame: Frame, input: VehicleInput) {
+      const dt = Math.min(0.05, frame.dt);
+      simTime += dt;
+      timeUniform.write(simTime);
+
+      // Fixed-step 6x6 physics + solid collisions + deep-sea auto-reset
+      const steps = simClock.update(dt);
+      let impactMax = 0;
+      for (let s = 0; s < steps; s++) {
+        rover.step(simClock.step, input, field, layout.colliders, layout.boulders);
+        impactMax = Math.max(impactMax, rover.telemetry.impactImpulse);
+        const tagged = game.step(simClock.step, rover);
+        if (tagged) onBeaconTag();
+        if (rover.telemetry.needsAutoReset) {
+          this.resetRun();
+          break;
+        }
+      }
+      if (impactMax > 0.12) onImpact(impactMax);
+
+      // Emit wind-blown golden sand drift & subtle coastal sea-mist wisps skimming across the flats
+      if (steps > 0 && Math.random() < 0.35) {
+        const driftX = rover.x + (Math.random() - 0.5) * 44;
+        const driftZ = rover.z + (Math.random() - 0.5) * 44;
+        const groundY = Math.max(field.tideY, field.sample(driftX, driftZ, driftSampleScratch).bedY);
+        const overWater = groundY <= field.tideY + 0.04;
+        spray.burst({
+          count: 1,
+          position: [driftX, groundY + (overWater ? 0.35 : 0.14), driftZ],
+          area: [1.2, 0.15, 1.2],
+          velocity: [2.8 + Math.random() * 1.4, 0.08 + Math.random() * 0.12, 0.9 + Math.random() * 0.6],
+          scatter: 0.35,
+          color: overWater ? [0.90, 0.95, 0.98, 0.12] : [0.82, 0.74, 0.56, 0.15],
+          size: overWater ? 0.55 : 0.28,
+          life: 1.6,
+        });
+      }
+
+      // Emit rich wheel water spray, dark mud clods, dune grass dust, and sinking bubbles
+      if (steps > 0) {
+        const speed = rover.telemetry.speedMs;
+        if (rover.telemetry.sinking) {
+          spray.burst({
+            count: 5,
+            position: [rover.x, Math.max(rover.y + 0.4, field.tideY - 0.1), rover.z],
+            area: [1.1, 0.2, 1.8],
+            velocity: [(Math.random() - 0.5) * 0.6, 1.2 + rover.telemetry.floodLevel, (Math.random() - 0.5) * 0.6],
+            scatter: 0.7,
+            color: [0.92, 0.96, 0.99, 0.75],
+            size: 0.16,
+            life: 0.7,
+          });
+        }
+        for (let i = 0; i < 6; i++) {
+          const w = rover.wheels[i];
+          if (w.waterDepth > 0.03 && (speed > 0.7 || Math.abs(w.angularVel) > 2.2)) {
+            const sideSign = w.spec.localX < 0 ? -1 : 1;
+            const outX = Math.cos(rover.yaw) * sideSign;
+            const outZ = -Math.sin(rover.yaw) * sideSign;
+            const backX = -Math.sin(rover.yaw);
+            const backZ = -Math.cos(rover.yaw);
+            // 1) Fine sparkling water droplets arcing outward & back from tire tread
+            spray.burst({
+              count: 8,
+              position: [w.worldX, w.worldY - 0.22, w.worldZ],
+              area: [0.22, 0.08, 0.22],
+              velocity: [
+                rover.vx * 0.32 + outX * (1.5 + speed * 0.26) + backX * (0.9 + speed * 0.16) + (Math.random() - 0.5) * 1.4,
+                1.6 + Math.min(3.4, speed * 0.34),
+                rover.vz * 0.32 + outZ * (1.5 + speed * 0.26) + backZ * (0.9 + speed * 0.16) + (Math.random() - 0.5) * 1.4,
+              ],
+              scatter: 1.15,
+              color: [0.95, 0.98, 1.0, 0.46],
+              size: 0.045 + Math.min(0.055, speed * 0.006),
+              life: 0.44,
+            });
+            // 2) Soft airy whitewater mist puff trailing behind the wheel
+            spray.burst({
+              count: 3,
+              position: [w.worldX + backX * 0.25, w.worldY - 0.18, w.worldZ + backZ * 0.25],
+              area: [0.28, 0.12, 0.28],
+              velocity: [
+                rover.vx * 0.25 + outX * (0.8 + speed * 0.14),
+                0.9 + Math.min(2.1, speed * 0.22),
+                rover.vz * 0.25 + outZ * (0.8 + speed * 0.14),
+              ],
+              scatter: 0.85,
+              color: [0.94, 0.97, 0.99, 0.24],
+              size: 0.16 + Math.min(0.14, speed * 0.014),
+              life: 0.55,
+            });
+          } else if (w.grounded && w.moisture > 0.38 && w.slipRatio > 0.2 && speed > 0.6) {
+            spray.burst({
+              count: 3,
+              position: [w.worldX, w.worldY - 0.32, w.worldZ],
+              area: [0.22, 0.06, 0.22],
+              velocity: [
+                -Math.sin(rover.yaw) * 2.8 + (Math.random() - 0.5) * 1.5,
+                1.5 + w.slipRatio * 2.4,
+                -Math.cos(rover.yaw) * 2.8 + (Math.random() - 0.5) * 1.5,
+              ],
+              scatter: 1.0,
+              color: [0.11, 0.095, 0.075, 0.88],
+              size: 0.13,
+              life: 0.52,
+            });
+          } else if (w.grounded && rover.telemetry.grassRustle > 0.15 && speed > 1.2) {
+            spray.burst({
+              count: 2,
+              position: [w.worldX, w.worldY - 0.25, w.worldZ],
+              area: [0.3, 0.1, 0.3],
+              velocity: [-Math.sin(rover.yaw) * 1.6, 0.9, -Math.cos(rover.yaw) * 1.6],
+              scatter: 0.9,
+              color: [0.58, 0.54, 0.36, 0.5],
+              size: 0.24,
+              life: 0.6,
+            });
+          }
+        }
+      }
+
+      // Update camera target & follow angle (starts at reference 3/4 rear-right framing, smooths into chase as speed rises)
+      if (userOrbitCooldown > 0) userOrbitCooldown = Math.max(0, userOrbitCooldown - dt);
+      const speedBlend = Math.min(1, rover.telemetry.speedMs / 6.0);
+      view.goal.target[0] = rover.x - 1.2 * (1 - speedBlend * 0.7);
+      view.goal.target[1] = rover.y + (cameraMode === 'wheel' ? 0.7 : 1.4);
+      view.goal.target[2] = rover.z + 2.5 * (1 - speedBlend * 0.7);
+
+      if (userOrbitCooldown <= 0) {
+        if (cameraMode === 'chase') {
+          view.goal.yaw = rover.yaw + Math.PI + (0.36 * (1 - speedBlend * 0.55));
+          view.goal.pitch = 0.22;
+          view.goal.distance = 11.2 + Math.min(2.8, rover.telemetry.speedMs * 0.22);
+        } else if (cameraMode === 'wheel') {
+          view.goal.yaw = rover.yaw + Math.PI * 0.72;
+          view.goal.pitch = 0.14;
+          view.goal.distance = 6.2;
+        } else {
+          view.goal.pitch = 0.82;
+          view.goal.distance = 52;
+        }
+      }
+      view.update(dt);
+
+      // Upload rover, seabirds & beacon visuals
+      roverVis.update(rover);
+      roverVis.flush(frame);
+      seabirds.update(simTime, frame);
+      props.updateBeacons(simTime, game.taggedBeacons);
+      estuaryRender.update(simTime, field.tideY, settings.debugMode);
+
+      // Rebake environment sky if sun hour moved
+      if (skyNeedsBake && rebakeCadence.due(dt)) {
+        sky.bake(frame, daylightSource);
+        skyNeedsBake = false;
+      }
+
+      // Run GPU shallow-water + mud + silt compute steps
+      if (steps > 0) {
+        waterMudSim.uploadWheels(rover, simClock.step);
+        for (let s = 0; s < steps; s++) {
+          waterMudSim.step(frame.encoder, simClock.step, field.tideY, settings.mudSoftness, simTime);
+        }
+      }
+
+      // Update GPU splash/mud particles
+      const pPass = frame.encoder.beginComputePass();
+      spray.spawn(pPass);
+      for (let s = 0; s < steps; s++) spray.step(pPass);
+      spray.compact(pPass, simClock.ahead);
+      pPass.end();
+
+      // Render graph: shadows -> half-res prepass -> GTAO -> HDR scene -> TAA -> bloom -> finish
+      early.fit();
+      screen.fit();
+      light.shadow.record(frame, shadowCasters);
+      if (settings.occlusion) prepass.record(frame, prepassDrawn);
+      occlusion.record(frame);
+      scene.record(frame, sceneDrawn);
+      fxPass.record(frame, fxDrawn, { clear: false });
+      aa.record(frame);
+      if (settings.bloom) glow.record(frame);
+      final.record(frame, surface.view(frame));
+    },
+
+    destroy() {
+      fxPass.destroy();
+      scene.destroy();
+      prepass.destroy();
+      light.destroy();
+      glow.destroy();
+      aa.destroy();
+      occlusion.destroy();
+      screen.destroy();
+      early.destroy();
+      spray.destroy();
+      seabirds.destroy();
+      shipwreck.destroy();
+      headlands.destroy();
+      roverVis.destroy();
+      props.destroy();
+      estuaryRender.destroy();
+      waterMudSim.destroy();
+      sky.destroy();
+      pool.destroy();
+    },
+  };
+}

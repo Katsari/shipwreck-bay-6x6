@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Shipwreck Bay 6x6</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <canvas id="gpu-canvas"></canvas>
+    <div id="hud"></div>
+    <div id="no-webgpu" hidden>
+      <div class="notice-card">
+        <h1>WebGPU Required</h1>
+        <p>Shipwreck Bay 6x6 runs a live GPU shallow-water and mud simulation that requires WebGPU.</p>
+        <p>Open this page in a current desktop Chrome, Edge, or Safari with WebGPU enabled.</p>
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

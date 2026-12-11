@@ -1,0 +1,155 @@
+import { frames } from '@typegpu/kit';
+import * as web from '@typegpu/kit/web';
+import { tgpu } from 'typegpu';
+import { EstuaryAudio } from './audio/estuary-audio.ts';
+import { createEstuaryScene, type CameraMode, type SceneSettings } from './gpu/scene.ts';
+import { createInputController } from './input.ts';
+import { createHud } from './ui/hud.ts';
+import { createLabPane } from './ui/lab-pane.ts';
+
+declare global {
+  interface Window {
+    __estuary?: {
+      ready: boolean;
+      frames: number;
+      fps: number;
+      roverPos: [number, number, number];
+      tideY: number;
+      setCameraMode: (mode: CameraMode) => void;
+      setSunHour: (hour: number) => void;
+    };
+  }
+}
+
+async function boot() {
+  const canvas = document.querySelector('#gpu-canvas') as HTMLCanvasElement;
+  const hudEl = document.querySelector('#hud') as HTMLElement;
+  const noWebGpuEl = document.querySelector('#no-webgpu') as HTMLElement;
+
+  if (!('gpu' in navigator)) {
+    noWebGpuEl.hidden = false;
+    return;
+  }
+
+  let root: Awaited<ReturnType<typeof tgpu.init>>;
+  try {
+    root = await tgpu.init();
+  } catch {
+    noWebGpuEl.hidden = false;
+    return;
+  }
+
+  const surface = web.surface(root, canvas);
+  const audio = new EstuaryAudio();
+
+  const settings: SceneSettings = {
+    tier: 'high',
+    sunHour: 7.5,
+    tideSpeed: 0.0045,
+    mudSoftness: 1.0,
+    waterDrag: 1.0,
+    debugMode: 'final',
+    gameMode: 'crossing',
+    shadows: true,
+    occlusion: true,
+    taa: true,
+    bloom: true,
+  };
+
+  const scene = await createEstuaryScene(
+    root,
+    surface,
+    settings,
+    () => audio.playBeaconChime(),
+    (impulse) => audio.playImpact(impulse),
+  );
+
+  // Allow mouse drag/wheel to orbit camera, then resume chase after cooldown
+  web.orbitControls(scene.view, canvas);
+  canvas.addEventListener('pointerdown', () => {
+    void audio.unlock();
+    scene.notifyManualOrbit();
+  });
+  canvas.addEventListener('wheel', () => scene.notifyManualOrbit(), { passive: true });
+
+  const camOrder: CameraMode[] = ['chase', 'wheel', 'scout'];
+
+  const lab = createLabPane(settings, audio, {
+    onSunChange: (h) => scene.applySun(h),
+    onSettingsChange: () => scene.applySettings(),
+    onReset: () => scene.resetRun(),
+  });
+
+  const input = createInputController({
+    onCycleCamera: () => {
+      const idx = (camOrder.indexOf(scene.getCameraMode()) + 1) % camOrder.length;
+      scene.setCameraMode(camOrder[idx]);
+    },
+    onReset: () => scene.resetRun(),
+    onToggleLab: () => lab.toggle(),
+    onUserInteract: () => {
+      void audio.unlock();
+    },
+  });
+
+  const hud = createHud(
+    hudEl,
+    () => {
+      settings.gameMode = 'crossing';
+      scene.game.mode = 'crossing';
+      scene.resetRun();
+    },
+    () => {
+      settings.gameMode = 'freeride';
+      scene.game.continueExploring();
+    },
+  );
+
+  let paused = document.hidden;
+  document.addEventListener('visibilitychange', () => {
+    paused = document.hidden;
+    audio.setPaused(paused);
+  });
+
+  let frameCount = 0;
+  let fpsSmooth = 60;
+
+  window.__estuary = {
+    ready: true,
+    frames: 0,
+    fps: 60,
+    roverPos: [scene.rover.x, scene.rover.y, scene.rover.z],
+    tideY: scene.field.tideY,
+    setCameraMode: (m) => scene.setCameraMode(m),
+    setSunHour: (h) => {
+      settings.sunHour = h;
+      scene.applySun(h);
+    },
+  };
+
+  const loop = frames.create(root, (frame) => {
+    if (paused) return;
+    const rawFps = frame.dt > 0.0005 ? 1 / frame.dt : 60;
+    fpsSmooth += (rawFps - fpsSmooth) * 0.08;
+
+    const inp = input.poll();
+    scene.record(frame, inp);
+    audio.update(scene.rover.telemetry);
+    hud.update(scene.rover, scene.game, scene.getCameraMode());
+    lab.update(fpsSmooth, scene.rover.telemetry);
+
+    frameCount++;
+    if (window.__estuary) {
+      window.__estuary.frames = frameCount;
+      window.__estuary.fps = Math.round(fpsSmooth);
+      window.__estuary.roverPos = [scene.rover.x, scene.rover.y, scene.rover.z];
+      window.__estuary.tideY = scene.field.tideY;
+    }
+  });
+
+  frames.animate(loop);
+}
+
+boot().catch((err) => {
+  console.error(err);
+});
