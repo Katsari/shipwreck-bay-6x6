@@ -55,6 +55,7 @@ export function createHud(
         <span class="pill" id="hud-psi">32 PSI</span>
         <span class="pill" id="hud-diff">Open Diff</span>
         <span class="pill pill-water" id="hud-float" hidden>Floating</span>
+        <span class="pill pill-active" id="hud-air" hidden>Airborne</span>
       </div>
     </div>
 
@@ -96,6 +97,7 @@ export function createHud(
   const elPsi = container.querySelector('#hud-psi') as HTMLElement;
   const elDiff = container.querySelector('#hud-diff') as HTMLElement;
   const elFloat = container.querySelector('#hud-float') as HTMLElement;
+  const elAir = container.querySelector('#hud-air') as HTMLElement;
   const elCam = container.querySelector('#hud-cam') as HTMLElement;
   const elFinish = container.querySelector('#hud-finish') as HTMLElement;
   const elFinTitle = container.querySelector('#fin-title') as HTMLElement;
@@ -170,11 +172,15 @@ export function createHud(
       if (rover.telemetry.sinking) {
         elWarn.hidden = false;
         elWarn.textContent = `Taking on water · ${Math.round(rover.telemetry.floodLevel * 100)}%`;
+      } else if (rover.telemetry.overturned) {
+        elWarn.hidden = false;
+        elWarn.textContent = 'Overturned · Press F to right';
       } else {
         elWarn.hidden = true;
       }
 
       elFloat.hidden = !rover.telemetry.floating;
+      elAir.hidden = !rover.telemetry.airborne;
       elCam.textContent = `${camMode[0].toUpperCase()}${camMode.slice(1)}`;
 
       if (game.finished && game.score && !shownFinish) {

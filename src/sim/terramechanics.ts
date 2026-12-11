@@ -49,7 +49,7 @@ export const TIRE_FIRM: TireMode = {
   visualWidthScale: 1.0,
   visualHeightScale: 1.0,
   rollingResistance: 0.035,
-  maxSpeed: 16.5,
+  maxSpeed: 18.5,
 };
 
 export const TIRE_AIRED_DOWN: TireMode = {

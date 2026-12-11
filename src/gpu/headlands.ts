@@ -1,7 +1,8 @@
 import { srgbToLinear } from '@typegpu/color';
 import { cameras, instances, materials, shading, type meshPool } from '@typegpu/kit';
 import { perlin2d } from '@typegpu/noise';
-import { d, std, type TgpuRoot } from 'typegpu';
+import { d, std, type TgpuRoot, type TgpuUniform } from 'typegpu';
+import { applyCloudShadow, cloudShadowAt } from './atmosphere.ts';
 
 // Authentic Cornish / Welsh coastal headland & fractured sea-cliff palette
 const PASTURE_DARK = srgbToLinear(d.vec3f(0.22, 0.36, 0.14));
@@ -160,6 +161,7 @@ export function createCoastalHeadlands(
   root: TgpuRoot,
   pool: meshPool.MeshPool,
   noiseCache: { inject(): any },
+  timeUniform: TgpuUniform<d.F32>,
 ) {
   // 1) Sweeping distant Cornish coastal headland far across the deep sea bay (unreachable by rover — deep sea sinks first)
   const mainPromontory = pool.add({
@@ -227,7 +229,7 @@ export function createCoastalHeadlands(
       let col = std.mix(pasture, cliff, cliffMask);
       col = std.mul(0.84 + nFine * 0.28, col);
 
-      // Subtle atmospheric perspective + warm low-sun coastal air glow (never blows out into white glacier!)
+      // Subtle atmospheric perspective + drifting cloud shadows + low coastal sea-mist hugging cliff bases
       const toEye = std.sub(cameras.current.$.position, p);
       const dist = std.length(toEye);
       const viewDir = std.div(toEye, dist);
@@ -238,12 +240,27 @@ export function createCoastalHeadlands(
       const sunElev = sunDir.y;
       const goldF = std.smoothstep(-0.02, 0.14, sunElev) * isDay;
       const dayF = std.smoothstep(0.08, 0.36, sunElev) * isDay;
+
+      // Drifting cumulus cloud shadows sweeping over the distant green headland pastures & cliffs
+      const cloudShad = cloudShadowAt(xz, timeUniform.$);
+      col = applyCloudShadow(col, cloudShad * 0.9, sunElev, isDay);
+
       let airTint = std.mix(std.mix(DIST_AIR_NIGHT, DIST_AIR_GOLD, goldF), DIST_AIR_DAY, dayF);
       const sunLook = std.pow(std.saturate(std.dot(std.mul(-1, viewDir), sunDir)), 4.0);
       const lowSun = (1.0 - std.smoothstep(0.18, 0.52, sunElev)) * isDay;
-      airTint = std.add(airTint, std.mul(sunLook * lowSun * 0.14, sunSettings.sunColor));
-      const distFade = std.smoothstep(240.0, 760.0, dist) * 0.40;
-      col = std.mix(col, airTint, distFade);
+      airTint = std.add(airTint, std.mul(sunLook * (0.08 + lowSun * 0.18), sunSettings.sunColor));
+
+      // Low-lying coastal sea-mist ribbon clinging to the base of the sea cliffs (y = 0..14 m)
+      const mistDrift =
+        perlin2d.sample(std.add(std.mul(0.012, xz), d.vec2f(-timeUniform.$ * 0.032, -timeUniform.$ * 0.015))) *
+          0.5 +
+        0.5;
+      const baseMist =
+        std.exp(-std.max(d.f32(0), p.y) * 0.13) *
+        (0.36 + lowSun * 0.18) *
+        (0.55 + mistDrift * 0.55);
+      const distFade = std.smoothstep(210.0, 740.0, dist) * 0.46;
+      col = std.mix(col, airTint, std.saturate(distFade + baseMist * (1.0 - distFade * 0.4)));
 
       return materials.glossy(col, d.f32(0.96));
     },

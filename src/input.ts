@@ -2,6 +2,7 @@ import type { VehicleInput } from './sim/vehicle.ts';
 
 export interface InputCallbacks {
   onCycleCamera(): void;
+  onFlipUpright(): void;
   onReset(): void;
   onToggleLab(): void;
   onUserInteract(): void;
@@ -26,6 +27,8 @@ export function createInputController(callbacks: InputCallbacks) {
       airedDown = !airedDown;
     } else if (e.code === 'KeyC') {
       callbacks.onCycleCamera();
+    } else if (e.code === 'KeyF') {
+      callbacks.onFlipUpright();
     } else if (e.code === 'KeyR') {
       callbacks.onReset();
     }

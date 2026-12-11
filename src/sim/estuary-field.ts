@@ -8,9 +8,9 @@
  * +Z rises into rolling marram dunes, timber slipway, and drivable green coastal headlands (up to 16 m).
  */
 
-export const WORLD_SIZE = 280;
+export const WORLD_SIZE = 420;
 export const HALF_WORLD = WORLD_SIZE / 2;
-export const SIM_RES = 512; // 512x512 coupled GPU shallow-water + mud grid (~0.54 m/cell)
+export const SIM_RES = 512; // 512x512 coupled GPU shallow-water + mud grid (~0.82 m/cell)
 export const CELL_SIZE = WORLD_SIZE / SIM_RES;
 
 export interface BeaconDef {
@@ -115,23 +115,23 @@ export function baseEstuaryHeight(x: number, z: number, seed = 1337): number {
   const north = Math.max(0, Math.min(1, (z + 80) / 160));
   let h = -0.50 + north * 0.96;
 
-  // Open sea drop-off on ALL four outer edges of the 280x280 m world so the estuary is a real
-  // coastal peninsula/lagoon surrounded by deep ocean (zero sharp terrain cutoffs or driving on water!)
+  // Open sea drop-off on ALL four outer edges of the expanded 420x420 m world so the estuary is a vast
+  // drivable coastal peninsula/lagoon surrounded by deep ocean (zero sharp terrain cutoffs!)
   const southSea = 1 - smoothstep(-95, -44, z);
-  const northSea = smoothstep(88, 126, z);
-  const eastSea = smoothstep(78, 124, x);
-  const westSea = 1 - smoothstep(-124, -84, x);
+  const northSea = smoothstep(148, 192, z);
+  const eastSea = smoothstep(146, 192, x);
+  const westSea = 1 - smoothstep(-192, -146, x);
   const outerSea = Math.max(southSea, northSea, eastSea, westSea);
-  h -= outerSea * 3.8;
+  h -= outerSea * 4.2;
   if (z < -95) {
     h -= Math.min(6.0, (-95 - z) * 0.14);
   }
   const edgeDist = Math.max(Math.abs(x), Math.abs(z));
-  if (edgeDist > 124) {
-    h -= Math.min(4.0, (edgeDist - 124) * 0.18);
+  if (edgeDist > 190) {
+    h -= Math.min(4.5, (edgeDist - 190) * 0.18);
   }
 
-  // Sculpted rolling marram grass dunes along the right shore (-X, z in [24, 92])
+  // Sculpted rolling marram grass dunes along the right shore (-X, z in [24, 150])
   const rightDuneX = smoothstep(-6, -24, x) * (1 - westSea);
   const duneBand = smoothstep(24, 48, z) * (1 - northSea) * rightDuneX;
   const duneRelief = 2.6 + fbm2D(x * 0.044, z * 0.044, seed + 11) * 1.95;
@@ -143,10 +143,75 @@ export function baseEstuaryHeight(x: number, z: number, seed = 1337): number {
   const rightFgBank = Math.exp(-(dxRightFg * dxRightFg + dzRightFg * dzRightFg));
   h += smoothstep(0.18, 0.58, rightFgBank) * 1.18 * (1 - outerSea);
 
-  // Drivable coastal dune overlook behind the timber slipway (fades cleanly before the northern sea drop)
+  // Drivable coastal dune overlook & expanded western headland plateau behind the timber slipway
   const rightOverlook = smoothstep(-16, -54, x) * smoothstep(52, 82, z) * (1 - northSea) * (1 - westSea);
   const headlandMask = rightOverlook;
-  h += rightOverlook * (3.2 + fbm2D(x * 0.025, z * 0.025, seed + 73) * 2.2);
+  h += rightOverlook * (3.2 + fbm2D(x * 0.025, z * 0.025, seed + 73) * 2.4);
+
+  // === EXPANDED DRIVABLE LANDMARKS & STEEP JUMPABLE DUNES ===
+  // 1) Steep Dune Kicker #1 right beyond the slipway top (-46, 66): smooth approach, sharp 7.5 m launch crest!
+  {
+    const dx = (x + 46) / 17;
+    const dz = (z - 66) / 13;
+    const asymZ = dz < 0 ? dz * 0.72 : dz * 1.45; // gentler south ramp, steeper north drop-off for big jumps!
+    const kicker1 = Math.exp(-(dx * dx + asymZ * asymZ));
+    h += kicker1 * 5.8 * (1 - outerSea);
+  }
+
+  // 2) Steep Dune Bowl & Twin Rim Kickers (-88, 92): banked coastal sand amphitheater (~10 m rim, jumpable crests)
+  {
+    const bdx = x + 88;
+    const bdz = z - 92;
+    const br = Math.hypot(bdx, bdz);
+    const bowlOuter = 1 - smoothstep(18, 56, br);
+    const bowlRim = Math.exp(-Math.pow((br - 26) / 10.5, 2));
+    const bowlCenter = Math.exp(-Math.pow(br / 17, 2));
+    h += (bowlOuter * 2.2 + bowlRim * 6.8 - bowlCenter * 2.4) * (1 - outerSea);
+  }
+
+  // 3) Western Mega-Dune Spine (-116, 44): dramatic 9.5 m asymmetric coastal jump dune facing the bay
+  {
+    const dx = (x + 116) / 22;
+    const dz = (z - 44) / 28;
+    const asymX = dx > 0 ? dx * 0.78 : dx * 1.45;
+    const megaDune = Math.exp(-(asymX * asymX + dz * dz));
+    h += megaDune * 8.4 * (1 - outerSea);
+  }
+
+  // 4) Northern Coastal Ridge & Steep Jump Saddle (x in [-35, +65], z in [74, 146]): high overlook + launch crests
+  {
+    const ridgeMask =
+      smoothstep(64, 88, z) *
+      (1 - smoothstep(134, 162, z)) *
+      smoothstep(-52, -18, x) *
+      (1 - smoothstep(58, 92, x));
+    const ridgeWave = 4.6 + Math.sin(x * 0.085) * 2.4 + fbm2D(x * 0.032, z * 0.032, seed + 211) * 2.2;
+    // Steep jumpable crest right at (12, 96)
+    const jdx = (x - 12) / 18;
+    const jdz = (z - 96) / 12;
+    const northKicker = Math.exp(-(jdx * jdx + (jdz < 0 ? jdz * 0.75 : jdz * 1.5) ** 2)) * 5.2;
+    h += (ridgeMask * ridgeWave + northKicker) * (1 - outerSea);
+  }
+
+  // 5) Eastern Sandbar Causeway & Outer Reef Dune Island (x ~ 112, z ~ 34): drivable causeway + steep 7.5 m jump dune
+  {
+    // Shallow golden sandbar causeway bridging across from the saltmarsh flats
+    const cDist = Math.abs(z - (16 + Math.sin(x * 0.05) * 10));
+    const causeway =
+      smoothstep(58, 76, x) *
+      (1 - smoothstep(104, 122, x)) *
+      (1 - smoothstep(5.5, 14.0, cDist));
+    h += causeway * 1.15 * (1 - outerSea);
+
+    // Outer Dune Island with a steep jumpable berm crest & sheltered tide-pool cove
+    const idx = (x - 116) / 34;
+    const idz = (z - 36) / 36;
+    const islandBase = Math.exp(-(idx * idx + idz * idz));
+    const kdx = (x - 118) / 15;
+    const kdz = (z - 46) / 11;
+    const islandKicker = Math.exp(-(kdx * kdx + (kdz < 0 ? kdz * 0.72 : kdz * 1.48) ** 2));
+    h += (smoothstep(0.16, 0.55, islandBase) * 2.4 + islandKicker * 6.4) * (1 - outerSea);
+  }
 
   // Right-center damp golden sandbar spit where the rover drives out of the creek toward the beacons
   const dxSpit = (x + 11) / 14;

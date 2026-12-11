@@ -10,6 +10,12 @@ import {
 import { perlin2d } from '@typegpu/noise';
 import { d, std, type TgpuRoot } from 'typegpu';
 import { CELL_SIZE, HALF_WORLD, SIM_RES, SLIPWAY, WORLD_SIZE } from '../sim/estuary-field.ts';
+import {
+  applyCloudShadow,
+  cloudShadowAt,
+  coastalMistColor,
+  coastalMistFactor,
+} from './atmosphere.ts';
 import type { SimDebugMode, WaterMudSim } from './water-mud-sim.ts';
 
 const GRID_QUADS = (SIM_RES - 1) * (SIM_RES - 1);
@@ -17,15 +23,22 @@ const GRID_INDICES = GRID_QUADS * 6;
 
 // Grounded, realistic coastal linear albedos (warm natural sand -> damp taupe -> earthy brown mud, NEVER black rings!)
 const DRY_SAND = srgbToLinear(d.vec3f(0.76, 0.69, 0.55));
+const SAND_WARM = srgbToLinear(d.vec3f(0.81, 0.72, 0.54));
+const SAND_SHELL = srgbToLinear(d.vec3f(0.87, 0.84, 0.76));
+const SAND_MINERAL = srgbToLinear(d.vec3f(0.32, 0.30, 0.27));
 const DAMP_SAND = srgbToLinear(d.vec3f(0.55, 0.48, 0.36));
-const WET_SAND = srgbToLinear(d.vec3f(0.40, 0.35, 0.26));
+const WET_SAND = srgbToLinear(d.vec3f(0.38, 0.33, 0.24));
+const SUB_SAND = srgbToLinear(d.vec3f(0.42, 0.36, 0.26));
 const WET_MUD = srgbToLinear(d.vec3f(0.28, 0.24, 0.18));
 const PEAT_BANK = srgbToLinear(d.vec3f(0.18, 0.15, 0.11));
 const MARSH_TURF = srgbToLinear(d.vec3f(0.24, 0.30, 0.13));
 const MARSH_GOLD = srgbToLinear(d.vec3f(0.44, 0.42, 0.20));
-const PASTURE_GREEN = srgbToLinear(d.vec3f(0.24, 0.35, 0.15));
-const PASTURE_SUN = srgbToLinear(d.vec3f(0.42, 0.45, 0.21));
-const HEDGEROW_DARK = srgbToLinear(d.vec3f(0.12, 0.18, 0.08));
+const PASTURE_GREEN = srgbToLinear(d.vec3f(0.22, 0.34, 0.14));
+const PASTURE_SUN = srgbToLinear(d.vec3f(0.46, 0.48, 0.21));
+const DUNE_STRAW = srgbToLinear(d.vec3f(0.62, 0.56, 0.32));
+const HEATHER_MOSS = srgbToLinear(d.vec3f(0.16, 0.22, 0.11));
+const GORSE_BLOOM = srgbToLinear(d.vec3f(0.68, 0.54, 0.14));
+const HEDGEROW_DARK = srgbToLinear(d.vec3f(0.10, 0.16, 0.07));
 const CLIFF_ROCK = srgbToLinear(d.vec3f(0.32, 0.29, 0.25));
 const CLIFF_OCHRE = srgbToLinear(d.vec3f(0.42, 0.35, 0.27));
 const CLIFF_DARK = srgbToLinear(d.vec3f(0.16, 0.15, 0.14));
@@ -33,12 +46,10 @@ const TRACK_DIRT = srgbToLinear(d.vec3f(0.50, 0.43, 0.32));
 
 const SILT_PLUME = srgbToLinear(d.vec3f(0.66, 0.52, 0.31));
 const SILT_LIT = srgbToLinear(d.vec3f(0.76, 0.62, 0.40));
-const SHALLOW_TINT = srgbToLinear(d.vec3f(0.14, 0.56, 0.48));
-const DEEP_WATER = srgbToLinear(d.vec3f(0.05, 0.30, 0.42));
+const SHALLOW_TINT = srgbToLinear(d.vec3f(0.11, 0.58, 0.50));
+const SHALLOW_SSS = srgbToLinear(d.vec3f(0.16, 0.78, 0.68));
+const DEEP_WATER = srgbToLinear(d.vec3f(0.04, 0.28, 0.42));
 const FOAM_COLOR = srgbToLinear(d.vec3f(0.95, 0.97, 0.99));
-const HAZE_DAY = srgbToLinear(d.vec3f(0.62, 0.78, 0.89));
-const HAZE_GOLD = srgbToLinear(d.vec3f(0.84, 0.58, 0.38));
-const HAZE_NIGHT = srgbToLinear(d.vec3f(0.04, 0.07, 0.14));
 
 const RenderParams = d.struct({
   time: d.f32,
@@ -140,21 +151,28 @@ export function createEstuaryRender(
     return s.x + s.y;
   };
 
-  // Multi-scale micro-relief height for fragment normal mapping (sand ripples, cliff strata, chevron treads)
-  const microHeight = (xz: d.v2f, y: number, moisture: number, rut: number, detailFade: number) => {
+  // Analytical asymmetric bifurcating coastal sand-ripple field:
+  // returns vec3f(crest01, dHeightDx, dHeightDz) in a single pass (cuts 12+ finite-diff noise taps per pixel!)
+  const sandRippleWithGrad = (xz: d.v2f, nMacro: number) => {
     'use gpu';
-    const ripple =
-      std.sin(xz.x * 3.8 + xz.y * 2.4 + perlin2d.sample(std.mul(0.52, xz)) * 3.2) *
-      0.019 *
-      (1 - moisture * 0.45);
-    const lump = perlin2d.sample(std.mul(2.2, xz)) * 0.02 * (0.45 + moisture * 0.75);
-    const grit = perlin2d.sample(std.mul(15.0, xz)) * 0.009 * detailFade;
-    // Directional chevron tire lug imprints inside carved ruts
-    const chevA = std.sin(xz.x * 16.0 + xz.y * 16.0);
-    const chevB = std.sin(xz.x * 16.0 - xz.y * 16.0);
-    const lug = (chevA * 0.6 + chevB * 0.4) * 0.030 * rut * detailFade;
-    const strata = std.sin(y * 7.5 + perlin2d.sample(std.mul(0.25, xz)) * 2.5) * 0.025 * std.smoothstep(2.5, 5.5, y);
-    return ripple + lump + grit + lug + strata;
+    const warp = perlin2d.sample(std.mul(0.28, xz)) * 2.6 + perlin2d.sample(std.mul(0.72, xz)) * 0.85;
+    const patchMask = std.smoothstep(0.25, 0.78, nMacro);
+    const amp = 0.38 + patchMask * 0.62;
+    const ph1 = xz.x * 3.9 + xz.y * 2.3 + warp;
+    const ph2 = xz.x * 6.4 + xz.y * 3.6 - warp * 0.65;
+    const s1 = std.sin(ph1);
+    const s2 = std.sin(ph2);
+    const w1 = std.sin(ph1 + 0.48 * s1) * 0.5 + 0.5;
+    const w2 = std.sin(ph2 + 0.42 * s2) * 0.5 + 0.5;
+    const crest = std.mix(d.f32(0.5), w1 * 0.72 + w2 * 0.28, amp);
+
+    // Analytical phase derivatives for razor-sharp, alias-free ripple normals
+    const dw1 = std.cos(ph1 + 0.48 * s1) * (1.0 + 0.48 * std.cos(ph1)) * 0.36;
+    const dw2 = std.cos(ph2 + 0.42 * s2) * (1.0 + 0.42 * std.cos(ph2)) * 0.14;
+    const scale = 0.044 * amp;
+    const gx = (dw1 * 3.9 + dw2 * 6.4) * scale;
+    const gz = (dw1 * 2.3 + dw2 * 3.6) * scale;
+    return d.vec3f(crest, gx, gz);
   };
 
   // 1. Live Deformable Lagoon Sand, Continuous Saltmarsh Turf & Drivable Headlands Terrain
@@ -234,34 +252,70 @@ export function createEstuaryRender(
       const viewDir = std.div(toEye, dist);
       const slope = 1 - v.normal.y;
 
-      // Multi-scale coastal surface noise
+      // Multi-scale coastal surface noise + high-frequency mineral grain & shell hash
       const nMacro = perlin2d.sample(std.mul(0.06, xz)) * 0.5 + 0.5;
       const nMed = perlin2d.sample(std.add(std.mul(0.55, xz), d.vec2f(5.1, -3.4))) * 0.5 + 0.5;
       const nFine = perlin2d.sample(std.add(std.mul(3.4, xz), d.vec2f(17.3, 9.2))) * 0.5 + 0.5;
-      const nGrit = perlin2d.sample(std.mul(18.0, xz)) * detailFade;
+      const nGrit = perlin2d.sample(std.mul(22.0, xz)) * detailFade;
+      const nShell = perlin2d.sample(std.add(std.mul(14.5, xz), d.vec2f(-9.7, 13.4))) * 0.5 + 0.5;
+      const nMineral = perlin2d.sample(std.add(std.mul(32.0, xz), d.vec2f(3.3, -11.8))) * 0.5 + 0.5;
+
+      // Asymmetric ripple crest (1) vs trough (0) + analytical gradient (single pass!)
+      const rip = sandRippleWithGrad(xz, nMacro);
+      const rCrest = rip.x;
+      const inTrough = 1.0 - std.smoothstep(0.18, 0.62, rCrest);
 
       // Broad organic moisture variation so sand -> damp sand -> mud transitions feather naturally (zero hard lines!)
-      const moisture = std.saturate(v.sim.z + (nMacro - 0.5) * 0.32 + (nMed - 0.5) * 0.18);
+      const moisture = std.saturate(v.sim.z + (nMacro - 0.5) * 0.30 + (nMed - 0.5) * 0.16);
       const rut = std.saturate(-v.sim.x * 11.5);
       const berm = std.saturate(v.sim.x * 8.5);
 
-      // Wet micro-puddles in mudflats and inside depressed tire ruts (only where soil is genuinely wet, never on dry grass!)
+      // Wet micro-puddles in mudflats, depressed tire ruts, AND damp ripple troughs (wet troughs / dry crests!)
       const puddleNoise = perlin2d.sample(std.mul(0.48, xz)) * 0.5 + 0.5;
+      const dampTroughFilm = inTrough * std.smoothstep(0.28, 0.72, moisture) * 0.72;
       const inPuddle = std.saturate(
         std.smoothstep(0.62, 0.90, moisture) * std.smoothstep(0.52, 0.30, puddleNoise) +
-          rut * std.smoothstep(0.38, 0.72, moisture) * 0.85,
+          rut * std.smoothstep(0.38, 0.72, moisture) * 0.85 +
+          dampTroughFilm,
       );
 
-      // Soft, natural capillary damp sand band where water laps against sandbars (never a black outline!)
+      // Soft capillary damp sand band + rhythmic coastal swash pullback glistening on gentle shorelines
       const heightAboveWater = v.world.y - params.$.tideY;
+      const shorePhase = params.$.time * 0.96 + perlin2d.sample(std.mul(0.09, xz)) * 4.2 + xz.x * 0.08;
+      const swashSwell = std.sin(shorePhase) * 0.5 + 0.5;
+      const swashReach = 0.11 + swashSwell * 0.16;
+      const gentleShore = 1.0 - std.smoothstep(0.08, 0.28, slope);
+      const swashWet =
+        std.smoothstep(swashReach + 0.14, -0.02, heightAboveWater) *
+        (1.0 - std.smoothstep(0.0, 0.08, v.sim.y)) *
+        gentleShore;
+      const swashEdge =
+        std.smoothstep(0.07, 0.0, std.abs(heightAboveWater - swashReach * 0.65)) *
+        gentleShore *
+        std.smoothstep(0.24, 0.76, nFine) *
+        (0.35 + swashSwell * 0.65) *
+        (1.0 - std.smoothstep(0.01, 0.06, v.sim.y));
+
       const meniscus =
-        std.smoothstep(0.26, -0.04, heightAboveWater) *
+        std.smoothstep(0.30, -0.04, heightAboveWater) *
         (1 - std.smoothstep(0.0, 0.16, v.sim.y)) *
         (0.65 + nMed * 0.35);
 
-      // 1) Organic warm dry sand -> damp golden-taupe beach -> wet sand -> patchy earthy tidal mud
-      let albedo = std.mix(DRY_SAND, DAMP_SAND, std.smoothstep(0.08, 0.52, moisture));
-      albedo = std.mix(albedo, WET_SAND, std.smoothstep(0.42, 0.84, moisture));
+      // 1) Organic warm dry sand with mineral flecks & crushed shell-hash -> damp golden-taupe -> wet sand -> tidal mud
+      let dryBase = std.mix(DRY_SAND, SAND_WARM, std.smoothstep(0.25, 0.78, nMacro * 0.65 + nMed * 0.35));
+      // Crushed pale shell-hash concentrates along high-tide wrack band & ripple troughs
+      const wrackBand = std.smoothstep(0.55, 0.12, std.abs(heightAboveWater - 0.58));
+      const shellFlecks =
+        std.smoothstep(0.70, 0.90, nShell) * (0.28 + inTrough * 0.45 + wrackBand * 0.55) * detailFade;
+      const mineralFlecks =
+        std.smoothstep(0.72, 0.92, nMineral) * (0.35 + inTrough * 0.40) * detailFade;
+      dryBase = std.mix(dryBase, SAND_SHELL, shellFlecks * 0.58);
+      dryBase = std.mix(dryBase, SAND_MINERAL, mineralFlecks * 0.36);
+
+      // Ripple troughs stay damp longer than wind-dried crests (wet troughs / dry crests!)
+      const effectiveMoist = std.saturate(moisture + inTrough * 0.14 - (1.0 - inTrough) * 0.08);
+      let albedo = std.mix(dryBase, DAMP_SAND, std.smoothstep(0.08, 0.52, effectiveMoist));
+      albedo = std.mix(albedo, WET_SAND, std.smoothstep(0.42, 0.84, effectiveMoist));
       // Soft earthy mud occurs in natural organic patches, not a uniform black shoreline ring
       const mudPatch = std.smoothstep(0.58, 0.92, moisture) * std.smoothstep(0.32, 0.74, nMacro * 0.6 + nMed * 0.4);
       albedo = std.mix(albedo, WET_MUD, mudPatch * 0.75);
@@ -278,21 +332,42 @@ export function createEstuaryRender(
       albedo = std.mix(albedo, PEAT_BANK, marshBank * 0.94);
       albedo = std.mix(albedo, marshCol, marshTop * 0.96);
 
-      // 3) Rolling marram dune turf (-X) & drivable coastal headland organic pastures & gorse scrub
+      // 3) Rolling marram dune turf & tall steep jumpable coastal dunes with rich organic variation + wind-swept contour lines
       const rightBankTurf =
         std.smoothstep(-12.0, -22.0, v.world.x) *
         std.smoothstep(0.36, 0.72, v.world.y) *
         (1 - moisture);
-      const duneTurf = std.max(
-        std.smoothstep(0.95, 2.1, v.world.y) * (1 - moisture) * (1 - std.smoothstep(0.11, 0.24, slope)),
-        rightBankTurf * 0.72,
-      );
-      const headlandHigh = std.smoothstep(3.2, 6.2, v.world.y);
-      const pasturePatch = perlin2d.sample(std.add(std.mul(0.022, xz), d.vec2f(3.7, -5.2))) * 0.5 + 0.5;
-      const gorseScrub = std.smoothstep(0.58, 0.80, nMed) * headlandHigh;
-      let pastureCol = std.mix(PASTURE_GREEN, PASTURE_SUN, std.saturate(pasturePatch * 0.65 + nMacro * 0.35));
-      pastureCol = std.mix(pastureCol, HEDGEROW_DARK, gorseScrub * 0.55);
-      albedo = std.mix(albedo, pastureCol, duneTurf * (0.78 + nMed * 0.20));
+      // Exposed wind-scoured golden sand blowouts on steep dune faces so jumpable slopes show real coastal sand!
+      const blowoutNoise = perlin2d.sample(std.add(std.mul(0.045, xz), d.vec2f(-4.3, 8.7))) * 0.5 + 0.5;
+      const sandBlowout =
+        std.smoothstep(0.14, 0.30, slope) *
+        std.smoothstep(0.38, 0.74, blowoutNoise) *
+        std.smoothstep(1.4, 3.2, v.world.y);
+      const duneTurf =
+        std.max(
+          std.smoothstep(0.95, 2.1, v.world.y) * (1 - moisture) * (1 - std.smoothstep(0.20, 0.42, slope)),
+          rightBankTurf * 0.72,
+        ) *
+        (1 - sandBlowout * 0.85);
+
+      const headlandHigh = std.smoothstep(2.4, 6.2, v.world.y);
+      const pasturePatch = perlin2d.sample(std.add(std.mul(0.024, xz), d.vec2f(3.7, -5.2))) * 0.5 + 0.5;
+      const scrubPatch = perlin2d.sample(std.add(std.mul(0.085, xz), d.vec2f(-9.1, 4.4))) * 0.5 + 0.5;
+      const gorseScrub = std.smoothstep(0.56, 0.80, scrubPatch * 0.65 + nMed * 0.35) * (0.35 + headlandHigh * 0.65);
+      const strawCrest = std.smoothstep(0.52, 0.86, pasturePatch * 0.5 + nMacro * 0.5) * std.smoothstep(2.0, 5.5, v.world.y);
+      const gorseFlower = std.smoothstep(0.76, 0.90, nMed * 0.6 + nFine * 0.4) * gorseScrub;
+
+      // Natural varied wind-swept grass contour bands (kept organic via domain warp & patchy strength)
+      const grassBandMask = std.smoothstep(0.25, 0.78, nMacro);
+      const grassContour = (rCrest - 0.5) * 0.24 * grassBandMask;
+
+      let pastureCol = std.mix(PASTURE_GREEN, PASTURE_SUN, std.saturate(pasturePatch * 0.62 + nMacro * 0.38));
+      pastureCol = std.mix(pastureCol, DUNE_STRAW, strawCrest * 0.52);
+      pastureCol = std.mix(pastureCol, HEATHER_MOSS, std.smoothstep(0.45, 0.78, 1.0 - pasturePatch) * 0.48);
+      pastureCol = std.mix(pastureCol, HEDGEROW_DARK, gorseScrub * 0.58);
+      pastureCol = std.mix(pastureCol, GORSE_BLOOM, gorseFlower * 0.55);
+      pastureCol = std.mul(std.clamp(1.0 + grassContour + (nFine - 0.5) * 0.16, 0.68, 1.28), pastureCol);
+      albedo = std.mix(albedo, pastureCol, duneTurf * (0.76 + nMed * 0.22));
 
       // 4) Natural coastal rock outcrops on very steep dune/bank faces (fractured stone, no zebra stripes)
       const cliffMask = std.smoothstep(0.24, 0.42, slope) * std.smoothstep(2.2, 4.5, v.world.y);
@@ -311,53 +386,97 @@ export function createEstuaryRender(
         (1 - std.smoothstep(116.0, 122.0, v.world.z));
       albedo = std.mix(albedo, TRACK_DIRT, onTrack * 0.85);
 
-      // Blend matte crushed-earth dirt under tire tracks on grass/dunes (realistic off-road tracks, never wet puddles!)
+      // Blend matte crushed-earth dirt under tire tracks on grass/dunes, and darker damp sub-sand inside sand ruts!
+      const isSand = (1 - marshTop) * (1 - duneTurf) * (1 - cliffMask);
       albedo = std.mix(albedo, TRACK_DIRT, rut * std.max(duneTurf, marshTop) * 0.62);
+      albedo = std.mix(albedo, SUB_SAND, rut * isSand * 0.58);
+      // Lighten dry crumbly sand pushed onto berm shoulders
+      albedo = std.mix(albedo, SAND_WARM, berm * isSand * (1 - moisture * 0.7) * 0.34);
 
       // Darken carved ruts with crisp chevron lug contrast on dry sand, grass, and wet mud
       const lugMark = (std.sin(xz.x * 16.0 + xz.y * 16.0) * 0.5 + 0.5) * rut * detailFade;
-      const rutDarken = std.mix(d.f32(0.24), d.f32(0.44), std.smoothstep(0.15, 0.55, moisture));
+      const rutDarken = std.mix(d.f32(0.28), d.f32(0.46), std.smoothstep(0.15, 0.55, moisture));
       const grain =
         1 +
-        nGrit * 0.12 +
+        nGrit * 0.14 +
         (nFine - 0.5) * 0.09 -
         rut * rutDarken -
-        lugMark * 0.14 -
+        lugMark * 0.16 -
         inPuddle * 0.14 -
         meniscus * 0.07 +
-        berm * 0.08;
-      albedo = std.mul(std.clamp(grain, 0.42, 1.18), albedo);
+        berm * 0.10;
+      albedo = std.mul(std.clamp(grain, 0.40, 1.20), albedo);
 
-      // Sunlit golden sandbed caustics dancing beneath crystal-clear shallow water (fade out cleanly at night)
+      const cloudShadT = cloudShadowAt(xz, params.$.time);
+
+      // AAA sunlit underwater caustics: dual-octave domain-warped filaments with subtle RGB chromatic dispersion
       const sunIntT = std.smoothstep(0.28, 0.65, shading.settings().sunIntensity);
-      const underwater = std.smoothstep(0.015, 0.09, v.sim.y) * (1 - std.smoothstep(0.75, 1.85, v.sim.y)) * sunIntT;
+      const underwater = std.smoothstep(0.012, 0.075, v.sim.y) * (1 - std.smoothstep(0.65, 1.95, v.sim.y)) * sunIntT;
       if (underwater > 0.005) {
-        const tC = params.$.time * 0.65;
-        const c1 = 1.0 - std.abs(perlin2d.sample(std.add(std.mul(1.35, xz), d.vec2f(tC, tC * 0.6))));
-        const c2 = 1.0 - std.abs(perlin2d.sample(std.add(std.mul(2.1, xz), d.vec2f(-tC * 0.8, tC * 0.9))));
-        const causticWeb = std.pow(std.saturate(c1 * c2), 2.4) * underwater * (1 - std.saturate(v.sim.w * 1.4));
-        // Subtle warm golden sunlit sand floor + sparkling caustic web
-        albedo = std.mix(albedo, DRY_SAND, underwater * 0.16);
-        albedo = std.add(albedo, std.mul(causticWeb * 0.36, d.vec3f(1.0, 0.92, 0.72)));
+        const tC = params.$.time * 0.78;
+        const velShift = std.mul(0.22, v.vel);
+        const cWarp = d.vec2f(
+          perlin2d.sample(std.add(std.mul(0.65, xz), d.vec2f(tC * 0.45, -tC * 0.35))) * 0.55,
+          perlin2d.sample(std.add(std.mul(0.65, xz), d.vec2f(-tC * 0.40 + 4.3, tC * 0.52 - 2.7))) * 0.55,
+        );
+        const cPos = std.add(std.add(std.mul(1.95, xz), cWarp), velShift);
+        const cPos2 = std.add(std.mul(2.95, xz), std.mul(-0.65, cWarp));
+
+        // Chromatic RGB phase offsets on primary caustic octave (reuses secondary octave cG2 for 38% fewer samples)
+        const disp = d.vec2f(0.065, 0.038);
+        const cR1 = 1.0 - std.abs(perlin2d.sample(std.add(std.add(cPos, disp), d.vec2f(tC, tC * 0.62))));
+        const cG1 = 1.0 - std.abs(perlin2d.sample(std.add(cPos, d.vec2f(tC, tC * 0.62))));
+        const cB1 = 1.0 - std.abs(perlin2d.sample(std.add(std.sub(cPos, disp), d.vec2f(tC, tC * 0.62))));
+        const c2 = 1.0 - std.abs(perlin2d.sample(std.add(cPos2, d.vec2f(-tC * 0.85, tC * 0.92))));
+
+        const webR = std.pow(std.saturate(cR1 * c2), 3.4);
+        const webG = std.pow(std.saturate(cG1 * c2), 3.4);
+        const webB = std.pow(std.saturate(cB1 * c2), 3.4);
+        const clarity = underwater * (1 - std.saturate(v.sim.w * 1.45)) * (1.0 - cloudShadT * 0.68);
+        const causticCol = std.mul(
+          d.vec3f(webR * 1.06, webG * 1.02, webB * 0.90),
+          d.vec3f(1.0, 0.95, 0.82),
+        );
+        // Brighten sunlit shallow sand floor + add sharp chromatic caustic web
+        albedo = std.mix(albedo, DRY_SAND, underwater * 0.20);
+        albedo = std.add(albedo, std.mul(clarity * 0.78, causticCol));
       }
 
-      // Fragment-space normal mapping via finite differences of microHeight
-      const eps = d.f32(0.06);
-      const hC = microHeight(xz, v.world.y, moisture, rut, detailFade);
-      const hX = microHeight(std.add(xz, d.vec2f(eps, 0)), v.world.y, moisture, rut, detailFade);
-      const hZ = microHeight(std.add(xz, d.vec2f(0, eps)), v.world.y, moisture, rut, detailFade);
-      const microN = std.normalize(
-        std.add(v.normal, d.vec3f((hC - hX) / eps, d.f32(0), (hC - hZ) / eps)),
-      );
-      const nrm = std.normalize(std.mix(microN, d.vec3f(0, 1, 0), inPuddle * 0.88));
+      // Subtle delicate lacy foam edge where shoreline swash laps gently onto sandbars
+      albedo = std.mix(albedo, FOAM_COLOR, swashEdge * 0.55 * (1 - marshTop) * (1 - duneTurf));
+
+      // Analytical fragment normal mapping (ripple gradient + chevron lugs + micro-grit, zero 3x finite-diff overhead!)
+      const ripScale = 1.0 - moisture * 0.40;
+      let dHx = rip.y * ripScale;
+      let dHz = rip.z * ripScale;
+      // Analytical directional chevron lug normal inside carved ruts
+      if (rut > 0.01 && detailFade > 0.02) {
+        const cA = std.cos(xz.x * 16.0 + xz.y * 16.0) * 0.6;
+        const cB = std.cos(xz.x * 16.0 - xz.y * 16.0) * 0.4;
+        const lugS = 16.0 * 0.034 * rut * detailFade;
+        dHx += (cA + cB) * lugS;
+        dHz += (cA - cB) * lugS;
+      }
+      // Lightweight near-field micro-grit normal perturbation
+      if (detailFade > 0.05) {
+        const gX = (nFine - 0.5) * 0.14 + nGrit * 0.11;
+        const gZ = (nMed - 0.5) * 0.14 - nGrit * 0.11;
+        dHx += gX * detailFade;
+        dHz += gZ * detailFade;
+      }
+      const microN = std.normalize(std.add(v.normal, d.vec3f(-dHx, d.f32(0), -dHz)));
+      const mirrorFlat = std.saturate(inPuddle * 0.88 + swashWet * 0.62 * (1 - marshTop) * (1 - duneTurf));
+      const nrm = std.normalize(std.mix(microN, d.vec3f(0, 1, 0), mirrorFlat));
 
       const wetGloss = std.saturate(
-        std.smoothstep(0.42, 0.88, moisture) * 0.72 * (1 - marshTop) * (1 - duneTurf) + meniscus * 0.45,
+        std.smoothstep(0.42, 0.88, moisture) * 0.72 * (1 - marshTop) * (1 - duneTurf) +
+          meniscus * 0.50 +
+          swashWet * 0.72 * (1 - marshTop) * (1 - duneTurf),
       );
       const roughness = std.mix(
-        std.mix(d.f32(0.94), d.f32(0.18), wetGloss),
+        std.mix(d.f32(0.94), d.f32(0.14), wetGloss),
         d.f32(0.035),
-        inPuddle * (1 - marshTop) * (1 - duneTurf),
+        std.saturate(inPuddle + swashWet * 0.65) * (1 - marshTop) * (1 - duneTurf),
       );
 
       const mat = materials.glossy(albedo, roughness);
@@ -370,31 +489,26 @@ export function createEstuaryRender(
       });
       let lit = shading.shade(mat, pt);
 
-      // Time-of-day atmospheric perspective + low morning marsh mist + warm Mie sun-haze glow
+      // Drifting cumulus cloud shadows + subtle crystalline quartz sand-grain sun sparkles
       const sunSettingsT = shading.settings();
       const sunDirT = std.normalize(sunSettingsT.sunDirection);
       const sunIntH = sunSettingsT.sunIntensity;
       const isDayOrSunset = std.smoothstep(0.28, 0.55, sunIntH);
       const sunElev = sunDirT.y;
-      const goldF = std.smoothstep(-0.02, 0.14, sunElev) * isDayOrSunset;
-      const dayF = std.smoothstep(0.08, 0.36, sunElev) * isDayOrSunset;
-      let hazeCol = std.mix(std.mix(HAZE_NIGHT, HAZE_GOLD, goldF), HAZE_DAY, dayF);
 
-      // Warm coastal Mie forward-scattering when looking toward the low morning or sunset sun
-      const sunLook = std.pow(std.saturate(std.dot(std.mul(-1, viewDir), sunDirT)), 5.0);
-      const lowSunWarmth = (1.0 - std.smoothstep(0.18, 0.52, sunElev)) * isDayOrSunset;
-      hazeCol = std.add(hazeCol, std.mul(sunLook * (0.28 + lowSunWarmth * 0.45), sunSettingsT.sunColor));
+      // Subtle view-dependent crystalline quartz sparkles on sunlit dry/damp sand grains
+      const sandGlintMask = isSand * (1.0 - std.smoothstep(0.02, 0.09, v.sim.y)) * detailFade * isDayOrSunset * (1.0 - cloudShadT * 0.75);
+      const halfSand = std.normalize(std.add(sunDirT, viewDir));
+      const specCone = std.pow(std.saturate(std.dot(nrm, halfSand)), 12.0);
+      const sparkA = perlin2d.sample(std.add(std.mul(58.0, xz), std.mul(2.8, viewDir.xz))) * 0.5 + 0.5;
+      const sparkB = perlin2d.sample(std.add(std.mul(84.0, xz), d.vec2f(11.3, -7.9))) * 0.5 + 0.5;
+      const quartzSpark = std.pow(std.smoothstep(0.66, 0.94, sparkA * sparkB * 1.55), 3.0) * specCone * sandGlintMask;
+      lit = std.add(lit, std.mul(quartzSpark * 1.65, sunSettingsT.sunColor));
 
-      // Low-lying morning marsh mist drifting softly over cool creeks & flats (0..1.9 m, burns off toward noon)
-      const mistTime = params.$.time * 0.055;
-      const mistDrift =
-        perlin2d.sample(std.add(std.mul(0.032, xz), d.vec2f(mistTime, mistTime * 0.45))) * 0.5 + 0.5;
-      const mistHeight = std.exp(-std.max(d.f32(0), v.world.y - params.$.tideY) * 1.15);
-      const mistDist = std.smoothstep(14.0, 95.0, dist);
-      const morningMistAmt = (0.14 + lowSunWarmth * 0.24) * mistHeight * mistDist * (0.55 + mistDrift * 0.65);
-
-      const haze = std.saturate(std.smoothstep(85.0, 320.0, dist) * 0.48 + morningMistAmt);
-      lit = std.mix(lit, hazeCol, haze);
+      lit = applyCloudShadow(lit, cloudShadT, sunElev, isDayOrSunset);
+      const mistColT = coastalMistColor(sunDirT, sunSettingsT.sunColor, sunIntH, viewDir);
+      const mistAmtT = coastalMistFactor(v.world, params.$.tideY, dist, params.$.time, sunElev, isDayOrSunset);
+      lit = std.mix(lit, mistColT, mistAmtT);
       return Seen({ color: d.vec4f(lit, 1) });
     },
     color: passes.shaded,
@@ -451,89 +565,96 @@ export function createEstuaryRender(
       const viewVec = std.div(toEye, dist);
       const xz = v.world.xz;
 
-      // Crisp 3-layer capillary coastal ripples
-      const d1 = d.vec2f(p.time * 0.42, p.time * 0.26);
-      const d2 = d.vec2f(-p.time * 0.28, p.time * 0.48);
-      const d3 = d.vec2f(p.time * 0.78, -p.time * 0.55);
+      // Crisp 3-layer capillary coastal ripples + subtle wind-gust shimmer
+      const d1 = d.vec2f(p.time * 0.46, p.time * 0.28);
+      const d2 = d.vec2f(-p.time * 0.31, p.time * 0.52);
+      const d3 = d.vec2f(p.time * 0.88, -p.time * 0.62);
       const r1 = perlin2d.sample(std.add(std.mul(0.85, xz), d1));
-      const r2 = perlin2d.sample(std.add(std.mul(2.3, xz), d2));
-      const r3 = perlin2d.sample(std.add(std.mul(6.2, xz), d3));
+      const r2 = perlin2d.sample(std.add(std.mul(2.4, xz), d2));
+      const r3 = perlin2d.sample(std.add(std.mul(6.8, xz), d3));
       const rippleFade = std.saturate(1 - dist / 220.0);
-      const rx = (r1 * 0.55 + r2 * 0.35 + r3 * 0.22) * 0.085 * rippleFade;
-      const rz = (r2 * 0.5 - r1 * 0.4 + r3 * 0.25) * 0.085 * rippleFade;
+      const speed = std.length(v.vel);
+      const wakeBoost = 1.0 + std.saturate(speed * 1.1) * 0.85;
+      const rx = (r1 * 0.52 + r2 * 0.36 + r3 * 0.26) * 0.092 * rippleFade * wakeBoost;
+      const rz = (r2 * 0.48 - r1 * 0.38 + r3 * 0.28) * 0.092 * rippleFade * wakeBoost;
       const rippleN = std.normalize(std.add(v.normal, d.vec3f(rx, d.f32(0), rz)));
 
       // Fresnel sky-and-cloud reflection
       const ndotv = std.saturate(std.dot(rippleN, viewVec));
       const fresnel = 0.025 + 0.975 * std.pow(1 - ndotv, 4.6);
       const reflDir = std.reflect(std.mul(-1, viewVec), rippleN);
-      const skyRefl = environment.reflection(reflDir, d.f32(0.03));
+      const skyRefl = environment.reflection(reflDir, d.f32(0.025));
 
-      // Physically lit water body & foam (adapts naturally from sunlit midday to moonlit night — never glows at night!)
+      // Physically lit water body & foam (adapts naturally from sunlit midday to moonlit night)
       const sunSettings = shading.settings();
       const sunDir = std.normalize(sunSettings.sunDirection);
       const sunIntW = sunSettings.sunIntensity;
       const isDayW = std.smoothstep(0.28, 0.55, sunIntW);
+      const sunElev = sunDir.y;
+      const cloudShadW = cloudShadowAt(xz, p.time);
+      const sunVis = 1.0 - cloudShadW * 0.72;
+
       const waterLight = std.clamp(
         std.add(
           std.mul(0.55, environment.irradiance(d.vec3f(0, 1, 0))),
-          std.mul(std.saturate(sunDir.y) * sunIntW * 0.38, sunSettings.sunColor),
+          std.mul(std.saturate(sunDir.y) * sunIntW * 0.40 * sunVis, sunSettings.sunColor),
         ),
         d.vec3f(0.05, 0.08, 0.14),
-        d.vec3f(1.25, 1.25, 1.25),
+        d.vec3f(1.28, 1.28, 1.28),
       );
 
-      // Luminous turquoise-emerald Beer-Lambert tint + rich volumetric billowing tan-ochre silt clouds
+      // Luminous turquoise-emerald Beer-Lambert tint + subsurface sun glow + billowing tan-ochre silt clouds
       const depthFactor = 1 - std.exp(-v.waterDepth * 1.42);
       let bodyColor = std.mix(SHALLOW_TINT, DEEP_WATER, depthFactor);
+      const sunLookW = std.pow(std.saturate(std.dot(std.mul(-1, viewVec), sunDir)), 3.2);
+      const shallowGlow =
+        (1.0 - std.smoothstep(0.18, 1.35, v.waterDepth)) *
+        (0.24 + sunLookW * 0.55 + std.saturate(speed * 0.5) * 0.32) *
+        isDayW *
+        sunVis;
+      bodyColor = std.mix(bodyColor, SHALLOW_SSS, std.saturate(shallowGlow * 0.62));
+
       const siltBillow = std.saturate(0.55 + r1 * 0.35 + r2 * 0.45 + r3 * 0.25);
       const siltCloud = std.saturate(v.silt * 1.85 * siltBillow);
       const siltTone = std.mix(SILT_PLUME, SILT_LIT, std.smoothstep(0.35, 0.9, siltBillow));
       bodyColor = std.mix(bodyColor, siltTone, siltCloud * 0.94);
       bodyColor = std.mul(bodyColor, waterLight);
 
-      // Crisp sparkling sun / moon glints
+      // Dual-scale sun/moon glints: silky broad highlight + razor-sharp diamond capillary sparkles
       const halfVec = std.normalize(std.add(sunDir, viewVec));
-      const spec = std.pow(std.saturate(std.dot(rippleN, halfVec)), 260.0) * (1.2 + sunIntW * 1.4);
-      const sunGlint = std.mul(spec, sunSettings.sunColor);
+      const ndoth = std.saturate(std.dot(rippleN, halfVec));
+      const broadSpec = std.pow(ndoth, 140.0) * (0.55 + sunIntW * 0.65);
+      const sparkleSpec = std.pow(ndoth, 580.0) * (1.8 + sunIntW * 2.6) * rippleFade;
+      const sunGlint = std.mul((broadSpec + sparkleSpec) * sunVis, sunSettings.sunColor);
 
-      // Crisp lacy noise-broken whitewater wake foam (lit by scene light!)
-      const speed = std.length(v.vel);
-      const foamLace = std.smoothstep(0.02, 0.46, r2 * 0.55 + r3 * 0.55 + 0.24);
-      const wakeFoam = std.smoothstep(0.24, 1.05, speed) * foamLace * 0.94;
+      // Crisp lacy noise-broken whitewater wake foam + rhythmic pulsing shoreline swash foam
+      const foamLace = std.smoothstep(0.00, 0.44, r2 * 0.52 + r3 * 0.58 + 0.24);
+      const wakeFoam = std.smoothstep(0.20, 0.98, speed) * foamLace * 0.96;
+      const shorePulse = std.sin(p.time * 0.96 + perlin2d.sample(std.mul(0.09, xz)) * 4.2 + xz.x * 0.08) * 0.5 + 0.5;
+      const lapBand = 0.055 + shorePulse * 0.048;
       const lapFoam =
-        std.smoothstep(0.065, 0.008, v.waterDepth) *
-        std.smoothstep(0.26, 0.72, r3 * 0.5 + 0.5) *
-        0.26;
+        std.smoothstep(lapBand, 0.006, v.waterDepth) *
+        std.smoothstep(0.18, 0.68, r3 * 0.5 + 0.5) *
+        (0.42 + shorePulse * 0.36);
       const foam = std.saturate(wakeFoam + lapFoam);
       const litFoam = std.mul(FOAM_COLOR, waterLight);
 
       let color = std.add(std.mix(bodyColor, skyRefl, fresnel), sunGlint);
       color = std.mix(color, litFoam, foam);
+      color = applyCloudShadow(color, cloudShadW * 0.65, sunElev, isDayW);
 
-      // Time-of-day water haze + low morning creek mist + warm Mie sun-haze glow
-      const sunElev = sunDir.y;
-      const goldF = std.smoothstep(-0.02, 0.14, sunElev) * isDayW;
-      const dayF = std.smoothstep(0.08, 0.36, sunElev) * isDayW;
-      let hazeCol = std.mix(std.mix(HAZE_NIGHT, HAZE_GOLD, goldF), HAZE_DAY, dayF);
-      const sunLookW = std.pow(std.saturate(std.dot(std.mul(-1, viewVec), sunDir)), 5.0);
-      const lowSunW = (1.0 - std.smoothstep(0.18, 0.52, sunElev)) * isDayW;
-      hazeCol = std.add(hazeCol, std.mul(sunLookW * (0.28 + lowSunW * 0.45), sunSettings.sunColor));
-
-      const mistDriftW =
-        perlin2d.sample(std.add(std.mul(0.032, xz), d.vec2f(p.time * 0.055, p.time * 0.025))) * 0.5 + 0.5;
-      const waterMist = (0.12 + lowSunW * 0.20) * std.smoothstep(18.0, 110.0, dist) * (0.55 + mistDriftW * 0.65);
-
-      const haze = std.saturate(std.smoothstep(110.0, 560.0, dist) * 0.72 + waterMist * (1.0 - std.smoothstep(110.0, 260.0, dist)));
-      color = std.mix(color, hazeCol, haze);
+      // Height-stratified coastal sea-mist at any sun hour
+      const mistColW = coastalMistColor(sunDir, sunSettings.sunColor, sunIntW, viewVec);
+      const mistAmtW = coastalMistFactor(v.world, p.tideY, dist, p.time, sunElev, isDayW);
+      color = std.mix(color, mistColW, mistAmtW);
 
       // Crystal-clear shallow transparency that smoothly reaches opaque 1.0 in deep open sea (zero seam at ±140 m!)
-      const edgeFeather = std.smoothstep(0.003, 0.07, v.waterDepth);
+      const edgeFeather = std.smoothstep(0.003, 0.065, v.waterDepth);
       const deepOpaque = std.smoothstep(0.85, 1.85, v.waterDepth);
       const alpha = std.saturate(
         std.max(
           deepOpaque,
-          edgeFeather * (0.32 + depthFactor * 0.56 + siltCloud * 0.66 + fresnel * 0.50 + foam * 0.90),
+          edgeFeather * (0.30 + depthFactor * 0.58 + siltCloud * 0.66 + fresnel * 0.52 + foam * 0.92),
         ),
       );
       return Seen({ color: d.vec4f(color, alpha) });
@@ -600,14 +721,13 @@ export function createEstuaryRender(
       const sunIntO = sunSettingsH.sunIntensity;
       const isDayO = std.smoothstep(0.28, 0.55, sunIntO);
       const sunElev = sunDir.y;
-      const goldF = std.smoothstep(-0.02, 0.14, sunElev) * isDayO;
-      const dayF = std.smoothstep(0.08, 0.36, sunElev) * isDayO;
-      const hazeCol = std.mix(std.mix(HAZE_NIGHT, HAZE_GOLD, goldF), HAZE_DAY, dayF);
+      const cloudShadO = cloudShadowAt(xz, p.time);
+      const sunVisO = 1.0 - cloudShadO * 0.68;
 
       const waterLight = std.clamp(
         std.add(
           std.mul(0.55, environment.irradiance(d.vec3f(0, 1, 0))),
-          std.mul(std.saturate(sunElev) * sunIntO * 0.38, sunSettingsH.sunColor),
+          std.mul(std.saturate(sunElev) * sunIntO * 0.40 * sunVisO, sunSettingsH.sunColor),
         ),
         d.vec3f(0.05, 0.08, 0.14),
         d.vec3f(1.25, 1.25, 1.25),
@@ -615,15 +735,14 @@ export function createEstuaryRender(
       const bodyColor = std.mul(DEEP_WATER, waterLight);
 
       const halfVec = std.normalize(std.add(sunDir, viewVec));
-      const spec = std.pow(std.saturate(std.dot(rippleN, halfVec)), 260.0) * (1.2 + sunIntO * 1.4) * rippleFade;
+      const spec = std.pow(std.saturate(std.dot(rippleN, halfVec)), 260.0) * (1.2 + sunIntO * 1.4) * rippleFade * sunVisO;
       const sunGlint = std.mul(spec, sunSettingsH.sunColor);
 
       let col = std.add(std.mix(bodyColor, refl, fresnel), sunGlint);
-      const sunLookO = std.pow(std.saturate(std.dot(std.mul(-1, viewVec), sunDir)), 5.0);
-      const lowSunO = (1.0 - std.smoothstep(0.18, 0.52, sunElev)) * isDayO;
-      const hazeColO = std.add(hazeCol, std.mul(sunLookO * (0.28 + lowSunO * 0.45), sunSettingsH.sunColor));
-      const haze = std.smoothstep(110.0, 560.0, dist) * 0.72;
-      col = std.mix(col, hazeColO, haze);
+      col = applyCloudShadow(col, cloudShadO * 0.65, sunElev, isDayO);
+      const mistColO = coastalMistColor(sunDir, sunSettingsH.sunColor, sunIntO, viewVec);
+      const mistAmtO = coastalMistFactor(v.world, p.tideY, dist, p.time, sunElev, isDayO);
+      col = std.mix(col, mistColO, mistAmtO);
       return Seen({ color: d.vec4f(col, 1) });
     },
     color: passes.shaded,

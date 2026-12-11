@@ -178,3 +178,44 @@ test('Solid beacon and piling colliders deflect rover and deep sea floods and au
   assert.ok(rover.telemetry.floodLevel > 0.9, `expected deep sea flooding, got ${rover.telemetry.floodLevel}`);
   assert.equal(rover.telemetry.needsAutoReset, true);
 });
+
+test('Steep dunes allow real airborne jumps and full rollover with F-key recovery', () => {
+  const field = new CpuEstuaryField(1337);
+  const rover = new AmphibiousRover(field);
+
+  // Verify steep dune kicker #1 rises high above the surrounding flats
+  const kickerPeak = baseEstuaryHeight(-46, 66);
+  assert.ok(kickerPeak > 7.5, `dune kicker peak should exceed 7.5m, got ${kickerPeak.toFixed(2)}m`);
+
+  // Charge straight up the south ramp of dune kicker #1 at full speed and verify airborne hang-time
+  rover.x = -46;
+  rover.z = 48;
+  rover.yaw = 0;
+  rover.y = baseEstuaryHeight(rover.x, rover.z) + 0.15;
+  rover.vx = 0;
+  rover.vz = 15.5;
+  let sawAirborne = false;
+  for (let i = 0; i < 180; i++) {
+    rover.step(1 / 60, { throttle: 1, steer: 0, diffLock: false, airedDown: false }, field);
+    if (rover.telemetry.airborne) sawAirborne = true;
+  }
+  assert.ok(sawAirborne, 'rover should catch real air launching off steep dune kicker');
+
+  // Verify the rover can actually roll over (> 90 deg) and settle stably without NaN, then right itself
+  rover.x = -46;
+  rover.z = 66;
+  rover.y = kickerPeak + 2.2;
+  rover.roll = 1.9;
+  rover.rollRate = 2.6;
+  rover.vx = 4;
+  rover.vz = 2;
+  for (let i = 0; i < 120; i++) {
+    rover.step(1 / 60, { throttle: 0, steer: 0, diffLock: false, airedDown: false }, field);
+  }
+  assert.ok(Number.isFinite(rover.x) && Number.isFinite(rover.y) && Number.isFinite(rover.roll));
+  assert.ok(rover.telemetry.overturned, `rover should remain overturned when flipped, roll=${rover.roll.toFixed(2)}`);
+
+  rover.flipUpright(field);
+  assert.equal(rover.telemetry.overturned, false);
+  assert.equal(rover.roll, 0);
+});

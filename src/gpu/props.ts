@@ -578,7 +578,7 @@ export function createCoastalProps(
     deformShadow: false,
   });
 
-  const grassInstances = instances.create(root, pool, { kind: GrassKind, capacity: 4600 });
+  const grassInstances = instances.create(root, pool, { kind: GrassKind, capacity: 5000 });
   let placed = 0;
 
   // A) Dense continuous velvety saltmarsh meadow mats carpeting the SCREEN-LEFT (+X) marsh islands
@@ -608,10 +608,10 @@ export function createCoastalProps(
     placed++;
   }
 
-  // B) Lush drooping marram grass tussocks blanketing the SCREEN-RIGHT (-X) rolling dunes & slipway flanks
-  for (let i = 0; i < 6400 && placed < 3950; i++) {
-    const rx = -4 - hash01(i * 3 + 1) * 98;
-    const rz = 22 + hash01(i * 3 + 2) * 68;
+  // B) Lush drooping marram grass tussocks blanketing the rolling dunes, steep jump hills & northern ridge
+  for (let i = 0; i < 8400 && placed < 4350; i++) {
+    const rx = -142 + hash01(i * 3 + 1) * 282;
+    const rz = 22 + hash01(i * 3 + 2) * 124;
     if (Math.abs(rx - SLIPWAY.x) < SLIPWAY.width * 0.68 && rz < SLIPWAY.zEnd + 2) continue;
     // Keep the winding headland dirt track clear of tall tussocks
     if (rz >= SLIPWAY.zEnd - 2 && rz <= 118) {
@@ -620,20 +620,24 @@ export function createCoastalProps(
       if (Math.abs(rx - trackCenterX) < 4.5) continue;
     }
     const gy = baseEstuaryHeight(rx, rz, seed);
-    if (gy < 0.62 || gy > 8.0) continue;
+    if (gy < 0.65 || gy > 14.5) continue;
     const slope =
       Math.abs(baseEstuaryHeight(rx + 1.5, rz, seed) - baseEstuaryHeight(rx - 1.5, rz, seed)) +
       Math.abs(baseEstuaryHeight(rx, rz + 1.5, seed) - baseEstuaryHeight(rx, rz - 1.5, seed));
-    if (slope > 0.78) continue;
+    if (slope > 0.95) continue;
+
+    // Organic clumping so tall dunes have varied grass drifts + exposed golden sand pockets
+    const clump = Math.sin(rx * 0.14 + rz * 0.11) * Math.cos(rx * 0.09 - rz * 0.13);
+    if (gy > 3.2 && clump < -0.15) continue;
 
     const cPick = hash01(i * 5 + 3);
-    const col = cPick < 0.38 ? MARRAM_SAGE : cPick < 0.72 ? MARRAM_STRAW : cPick < 0.88 ? MARSH_OLIVE : MARRAM_DEEP;
-    const s = 0.92 + hash01(i * 7 + 4) * 1.05;
+    const col = cPick < 0.34 ? MARRAM_SAGE : cPick < 0.68 ? MARRAM_STRAW : cPick < 0.86 ? MARSH_OLIVE : MARRAM_DEEP;
+    const s = 0.88 + hash01(i * 7 + 4) * 1.15;
     const yaw = hash01(i * 11 + 5) * Math.PI * 2;
     grassInstances.add(marramMesh, {
       position: [rx, gy - 0.07, rz],
       rotation: [0, Math.sin(yaw / 2), 0, Math.cos(yaw / 2)],
-      scale: [s * 1.38, s * 0.96, s * 1.38],
+      scale: [s * 1.42, s * 0.98, s * 1.42],
       color: [col.x, col.y, col.z],
       roughness: 0.72,
       metallic: 0,
@@ -642,7 +646,7 @@ export function createCoastalProps(
   }
 
   // C) Lush overlapping marram drifts framing the SCREEN-RIGHT FOREGROUND bank (-X, z in [-28, -2])
-  for (let i = 0; i < 1400 && placed < 4550; i++) {
+  for (let i = 0; i < 1400 && placed < 4900; i++) {
     const rx = -14 - hash01(i * 4 + 2101) * 44;
     const rz = -28 + hash01(i * 4 + 2102) * 32;
     const gy = baseEstuaryHeight(rx, rz, seed);

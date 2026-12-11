@@ -1,5 +1,5 @@
 import type { BoulderDef, CylinderCollider } from './colliders.ts';
-import { CpuEstuaryField, type SurfaceSample } from './estuary-field.ts';
+import { baseEstuaryHeight, CpuEstuaryField, HALF_WORLD, type SurfaceSample } from './estuary-field.ts';
 import {
   solveWheelTerramechanics,
   TIRE_AIRED_DOWN,
@@ -67,10 +67,24 @@ export interface VehicleTelemetry {
   sinking: boolean;
   needsAutoReset: boolean;
   mudCoat: number; // 0..1 chassis lower mud coat
+  airborne: boolean;
+  overturned: boolean;
 }
 
 const GRAVITY = 9.81;
 const WATER_DENSITY = 1025; // coastal seawater kg/m^3
+
+/** Upper roll-cage & bumper collision points so the 6x6 can tumble and rest realistically upside-down. */
+const HULL_CONTACT_POINTS: ReadonlyArray<readonly [number, number, number]> = [
+  [-0.92, 1.88, 1.45],  // roof front-left
+  [0.92, 1.88, 1.45],   // roof front-right
+  [-0.92, 1.88, -1.25], // roof rear-left
+  [0.92, 1.88, -1.25],  // roof rear-right
+  [-0.96, 0.85, 2.35],  // front bumper left
+  [0.96, 0.85, 2.35],   // front bumper right
+  [-0.96, 0.85, -1.95], // rear bumper left
+  [0.96, 0.85, -1.95],  // rear bumper right
+];
 
 /**
  * 6-DOF amphibious 6x6 rover solver.
@@ -122,6 +136,8 @@ export class AmphibiousRover {
     sinking: false,
     needsAutoReset: false,
     mudCoat: 0,
+    airborne: false,
+    overturned: false,
   };
 
   private readonly sampleScratch: SurfaceSample = {
@@ -179,6 +195,8 @@ export class AmphibiousRover {
     this.telemetry.sinking = false;
     this.telemetry.needsAutoReset = false;
     this.telemetry.impactImpulse = 0;
+    this.telemetry.airborne = false;
+    this.telemetry.overturned = false;
     for (const w of this.wheels) {
       w.compression = 0;
       w.spinAngle = 0;
@@ -187,6 +205,20 @@ export class AmphibiousRover {
       w.mudCoat = 0.15;
       w.wetness = 0.25;
     }
+    this.updateWheelWorldPositions();
+  }
+
+  /** Rights an overturned rover cleanly in place with a gentle hop. */
+  flipUpright(field: CpuEstuaryField): void {
+    const s = field.sample(this.x, this.z, this.sampleScratch);
+    this.y = Math.max(this.y, Math.max(s.bedY, s.waterY) + 0.85);
+    this.roll = 0;
+    this.pitch = 0;
+    this.rollRate = 0;
+    this.pitchRate = 0;
+    this.yawRate = 0;
+    this.vy = Math.max(this.vy, 1.6);
+    this.telemetry.overturned = false;
     this.updateWheelWorldPositions();
   }
 
@@ -276,6 +308,9 @@ export class AmphibiousRover {
     // Buoyancy degrades as the hull floods in deep open ocean
     const buoyancyScale = Math.max(0.18, 1 - this.floodLevel * 0.82);
 
+    const upY = Math.cos(this.roll) * Math.cos(this.pitch);
+    const wheelsCanContact = upY > 0.15;
+
     for (let i = 0; i < this.wheels.length; i++) {
       const w = this.wheels[i];
       w.steerAngle = w.spec.steerable ? this.steerSmooth : 0;
@@ -335,9 +370,9 @@ export class AmphibiousRover {
         tauRoll += buoyN * w.spec.localX * 0.65;
       }
 
-      // Ground contact & suspension (wheels climb seamlessly over rocks)
+      // Ground contact & suspension (wheels climb seamlessly over rocks & launch off steep dunes)
       const nominalPenetration = surfaceBedY - wheelBottomY;
-      if (nominalPenetration > -0.1) {
+      if (wheelsCanContact && nominalPenetration > -0.1) {
         const prevComp = w.compression;
         const targetComp = Math.max(0, Math.min(restTravel, nominalPenetration));
         const compVel = (targetComp - prevComp) / Math.max(dt, 1e-4);
@@ -383,9 +418,23 @@ export class AmphibiousRover {
           0,
           effPen * springK + ((w.compression - prevComp) / dt) * damperC + grassChatter,
         );
-        fy += suspF;
-        tauPitch -= suspF * w.spec.localZ * 0.52;
-        tauRoll += suspF * w.spec.localX * 0.68;
+        // Project suspension force along local terrain normal (only compute slope probes when grounded!)
+        let slX = rockSlopeX;
+        let slZ = rockSlopeZ;
+        if (!onRock && !s.onSlipway) {
+          const baseC = baseEstuaryHeight(wx, wz, field.seed);
+          slX = Math.max(-1.25, Math.min(1.25, (baseEstuaryHeight(wx + 0.6, wz, field.seed) - baseC) / 0.6));
+          slZ = Math.max(-1.25, Math.min(1.25, (baseEstuaryHeight(wx, wz + 0.6, field.seed) - baseC) / 0.6));
+        }
+        const nLen = Math.hypot(slX, 1, slZ);
+        const nX = -slX / nLen;
+        const nY = 1 / nLen;
+        const nZ = -slZ / nLen;
+        fx += suspF * nX * 0.65;
+        fy += suspF * nY;
+        fz += suspF * nZ * 0.65;
+        tauPitch -= suspF * w.spec.localZ * 0.54;
+        tauRoll += suspF * w.spec.localX * 0.72;
 
         const wheelYaw = this.yaw + w.steerAngle;
         const wFwdX = Math.sin(wheelYaw);
@@ -421,6 +470,8 @@ export class AmphibiousRover {
         const latForce = -wheelLatVel * 2200 * (soilRes.lateralGrip * (1 - s.grassDensity * 0.18));
         fx += wRightX * latForce;
         fz += wRightZ * latForce;
+        // Authentic lateral cornering rollover torque (center-of-mass lever arm ~0.78 m above tire patch!)
+        tauRoll -= latForce * 0.78;
 
         const wheelSpeed = vForward + rawSlip * 3.5;
         w.angularVel = wheelSpeed / w.spec.radius;
@@ -472,14 +523,48 @@ export class AmphibiousRover {
     const avgWaterDepth = waterDepthSum / 6;
     const avgGrass = grassSum / 6;
     const floating = groundedCount <= 1 && submergedVolumeTotal > 0.75;
+    const airborne = groundedCount === 0 && !floating && upY > 0.25;
+
+    // 6-DOF roof-cage & upper hull contact points (only evaluated when tilted/low/airborne — skips 8 samples during flat driving!)
+    let hullImpact = 0;
+    const centerSample = field.sample(this.x, this.z, this.sampleScratch);
+    if (upY < 0.88 || groundedCount < 4 || this.y < centerSample.bedY + 0.35) {
+      const hullK = 26000;
+      const hullC = 4400;
+      for (let hi = 0; hi < HULL_CONTACT_POINTS.length; hi++) {
+        const [lx, ly, lz] = HULL_CONTACT_POINTS[hi];
+        const [hx, hy, hz] = this.localToWorld(lx, ly, lz);
+        const bedY = baseEstuaryHeight(hx, hz, field.seed);
+        const pen = bedY - hy;
+        if (pen > 0) {
+          const relY = hy - this.y;
+          const ptVy = this.vy - this.pitchRate * lz + this.rollRate * lx;
+          const normalF = Math.max(0, pen * hullK - ptVy * hullC);
+          fy += normalF;
+          const cosR = Math.cos(this.roll);
+          const sinR = Math.sin(this.roll);
+          tauPitch -= normalF * (lz * cosR - ly * Math.sin(this.pitch)) * 0.45;
+          tauRoll += normalF * (lx * cosR - ly * sinR) * 0.55;
+          const drag = Math.min(18000, normalF * 0.55);
+          const horizSpd = Math.hypot(this.vx, this.vz);
+          if (horizSpd > 0.08) {
+            fx -= (this.vx / horizSpd) * drag;
+            fz -= (this.vz / horizSpd) * drag;
+          }
+          if (relY < 0.2 && ptVy < -1.2) {
+            hullImpact = Math.max(hullImpact, Math.min(1, -ptVy / 9));
+          }
+        }
+      }
+    }
 
     // Deep-water flooding & sinking in ANY direction once you venture out into deep open ocean (> 1.95 m)
-    const centerSample = field.sample(this.x, this.z, this.sampleScratch);
+    const outerLimit = HALF_WORLD - 24;
     const inDeepSea =
       centerSample.waterDepth > 1.95 ||
       this.z < -78 ||
-      this.z > 116 ||
-      Math.abs(this.x) > 116;
+      this.z > outerLimit ||
+      Math.abs(this.x) > outerLimit;
     if (inDeepSea) {
       const floodRate = 0.24 + Math.min(0.38, Math.max(0, centerSample.waterDepth - 1.55) * 0.20);
       this.floodLevel = Math.min(1, this.floodLevel + dt * floodRate);
@@ -525,12 +610,26 @@ export class AmphibiousRover {
       tauYaw += (targetYawRate - this.yawRate) * 7500;
     }
 
-    tauPitch += -this.pitch * 9000 - this.pitchRate * 3600;
-    tauRoll += -this.roll * 11000 - this.rollRate * 4200;
-    tauYaw -= this.yawRate * 2600;
+    // Authentic angular damping: NO magic righting spring on land/air so steep dunes can genuinely flip the 6x6!
+    if (floating) {
+      // Gentle buoyant metacentric stability when floating in deep water
+      tauPitch += -this.pitch * 4800 - this.pitchRate * 3200;
+      tauRoll += -this.roll * 5600 - this.rollRate * 3600;
+    } else if (groundedCount > 0) {
+      // Natural suspension/chassis rotational damping on ground (no artificial zero-angle spring!)
+      tauPitch -= this.pitchRate * 2600;
+      tauRoll -= this.rollRate * 2400;
+    } else {
+      // Light aerodynamic damping in mid-air so jumps hold realistic momentum & flips feel weighty
+      tauPitch -= this.pitchRate * 850;
+      tauRoll -= this.rollRate * 700;
+    }
+    tauYaw -= this.yawRate * (groundedCount > 0 ? 2600 : 1100);
 
-    fx -= this.vx * 35;
-    fz -= this.vz * 35;
+    // Subtle aerodynamic drag (much lighter in air so big jumps carry realistic horizontal momentum!)
+    const airDrag = groundedCount > 0 ? 35 : 14;
+    fx -= this.vx * airDrag;
+    fz -= this.vz * airDrag;
 
     this.vx += (fx / this.mass) * dt;
     this.vy += (fy / this.mass) * dt;
@@ -541,7 +640,7 @@ export class AmphibiousRover {
     this.z += this.vz * dt;
 
     // Resolve solid collisions against beacon towers, slipway pilings, groynes, boulders, and driftwood
-    let maxImpact = 0;
+    let maxImpact = hullImpact;
     const bodyOffsets = [1.95, 0.2, -1.35];
     const bodyRadius = 1.24;
     for (let cIdx = 0; cIdx < colliders.length; cIdx++) {
@@ -580,9 +679,10 @@ export class AmphibiousRover {
       }
     }
 
-    // Hard floor guard so chassis never tunnels below bed or clips through straddled coastal rocks
+    // Hard floor guard so chassis center never tunnels below bed or clips through straddled coastal rocks
     const centerGround = field.sample(this.x, this.z, this.sampleScratch);
-    let minY = centerGround.bedY - 0.14;
+    const overturnedClearance = upY < 0.25 ? 0.55 : -0.14;
+    let minY = centerGround.bedY + overturnedClearance;
     for (let bi = 0; bi < boulders.length; bi++) {
       const b = boulders[bi];
       const dx = this.x - b.x;
@@ -603,21 +703,31 @@ export class AmphibiousRover {
 
     const inertiaYaw = 4200;
     const inertiaPitch = 4600;
-    const inertiaRoll = 2400;
+    const inertiaRoll = 2200;
     this.yawRate += (tauYaw / inertiaYaw) * dt;
     this.pitchRate += (tauPitch / inertiaPitch) * dt;
     this.rollRate += (tauRoll / inertiaRoll) * dt;
 
+    // Safety clamp on angular velocity to keep tumbles physical and prevent numeric blow-up
+    this.pitchRate = Math.max(-4.5, Math.min(4.5, this.pitchRate));
+    this.rollRate = Math.max(-5.5, Math.min(5.5, this.rollRate));
+
     this.yaw += this.yawRate * dt;
-    this.pitch = Math.max(-0.52, Math.min(0.52, this.pitch + this.pitchRate * dt));
-    this.roll = Math.max(-0.45, Math.min(0.45, this.roll + this.rollRate * dt));
+    // Wide pitch (±78°) and FULL 360° roll so the 6x6 can genuinely launch nose-high and turn completely over!
+    this.pitch = Math.max(-1.36, Math.min(1.36, this.pitch + this.pitchRate * dt));
+    this.roll += this.rollRate * dt;
+    if (this.roll > Math.PI) this.roll -= Math.PI * 2;
+    if (this.roll < -Math.PI) this.roll += Math.PI * 2;
 
     this.updateWheelWorldPositions();
 
+    const overturned = Math.cos(this.roll) * Math.cos(this.pitch) < 0.25;
     const speedMs = Math.hypot(this.vx, this.vz);
     this.telemetry.speedMs = speedMs;
     this.telemetry.speedKmh = speedMs * 3.6;
     this.telemetry.floating = floating;
+    this.telemetry.airborne = airborne;
+    this.telemetry.overturned = overturned;
     this.telemetry.maxSinkage = maxSinkage;
     this.telemetry.avgMoisture = moistureSum / 6;
     this.telemetry.waterDepth = avgWaterDepth;

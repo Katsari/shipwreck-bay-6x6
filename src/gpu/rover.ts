@@ -24,6 +24,20 @@ export async function createRoverVisual(root: TgpuRoot, pool: meshPool.MeshPool)
   const bytes = await response.arrayBuffer();
   const parsed = gltf.read(bytes, { parts: WHEEL_NAMES });
 
+  // Strip unintended baked GLB emissive factors (e.g. tire rubber phongE2 / trim phongE4)
+  // so tires and hull stay properly dark under moonlit night lighting.
+  const clearEmission = (bundle: { meshes: ReadonlyArray<{ material?: { emission?: readonly [number, number, number] } }> }) => {
+    for (const m of bundle.meshes) {
+      if (m.material) {
+        (m.material as { emission?: readonly [number, number, number] }).emission = [0, 0, 0];
+      }
+    }
+  };
+  clearEmission(parsed);
+  for (const name of WHEEL_NAMES) {
+    clearEmission(parsed.parts[name]);
+  }
+
   const chassisMesh = pool.add(parsed);
   const wheelMeshes = WHEEL_NAMES.map((name) => pool.add(parsed.parts[name]));
 

@@ -85,6 +85,9 @@ async function boot() {
       const idx = (camOrder.indexOf(scene.getCameraMode()) + 1) % camOrder.length;
       scene.setCameraMode(camOrder[idx]);
     },
+    onFlipUpright: () => {
+      scene.rover.flipUpright(scene.field);
+    },
     onReset: () => scene.resetRun(),
     onToggleLab: () => lab.toggle(),
     onUserInteract: () => {

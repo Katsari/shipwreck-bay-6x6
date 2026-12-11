@@ -24,12 +24,12 @@ import { CpuEstuaryField, HALF_WORLD } from '../sim/estuary-field.ts';
 import { EstuaryGame, type GameMode } from '../sim/game.ts';
 import { AmphibiousRover, type VehicleInput } from '../sim/vehicle.ts';
 import { createEstuaryRender } from './estuary-render.ts';
-import { createCoastalHeadlands } from './headlands.ts';
 import { createCoastalProps } from './props.ts';
 import { createRoverVisual } from './rover.ts';
 import { createSeabirds } from './seabirds.ts';
 import { createShipwreck } from './shipwreck.ts';
-import { coastalSky, coastalSkyBackdrop } from './sky.ts';
+import { MIST_DAY, MIST_GOLD, MIST_NIGHT } from './atmosphere.ts';
+import { coastalSky, createCoastalSkyBackdrop } from './sky.ts';
 import { createWaterMudSim, type SimDebugMode } from './water-mud-sim.ts';
 
 export type QualityTier = 'high' | 'ultra';
@@ -151,6 +151,8 @@ export async function createEstuaryScene(
   );
 
   let skyNeedsBake = true;
+  // Live sea-mist particle tint synchronized with sun hour (zero frame allocations)
+  const mistRgb: [number, number, number] = [0.84, 0.91, 0.96];
   const applySun = (hour: number) => {
     const sunDir = environment.sunAt(hour, 0.86, 0.25); // North Atlantic / Cornish coast
     const sunElev = sunDir[1];
@@ -172,6 +174,17 @@ export async function createEstuaryScene(
     const sunIntensity = isNight ? 0.26 : (0.35 + duskT * 1.45 + dayT * 0.95) * vis;
     const skyIntensity = isNight ? 0.55 : 0.55 + duskT * 0.18 + dayT * 0.27;
     const exposure = isNight ? 1.08 : 1.12 - duskT * 0.12 - dayT * 0.14;
+
+    if (isNight) {
+      mistRgb[0] = 0.22;
+      mistRgb[1] = 0.30;
+      mistRgb[2] = 0.44;
+    } else {
+      const g = duskT * (1 - dayT);
+      mistRgb[0] = 0.82 * dayT + 0.98 * g + 0.34 * (1 - duskT);
+      mistRgb[1] = 0.90 * dayT + 0.74 * g + 0.38 * (1 - duskT);
+      mistRgb[2] = 0.96 * dayT + 0.54 * g + 0.48 * (1 - duskT);
+    }
 
     light.settings.patch({
       sunDirection: activeDir,
@@ -230,10 +243,9 @@ export async function createEstuaryScene(
   });
   applySun(settings.sunHour);
 
-  // Coupled GPU shallow-water + mud + silt simulation + distant high-detail coastal headlands
+  // Coupled GPU shallow-water + mud + silt simulation
   const waterMudSim = createWaterMudSim(root, seed);
   const estuaryRender = createEstuaryRender(root, waterMudSim, sky, noiseCache);
-  const headlands = createCoastalHeadlands(root, pool, noiseCache);
   const roverVis = await createRoverVisual(root, pool);
   const props = createCoastalProps(root, pool, field.beacons, layout, timeUniform, noiseCache, waterMudSim, seed);
   const shipwreck = createShipwreck(root, pool, layout.shipwreck, noiseCache);
@@ -242,7 +254,7 @@ export async function createEstuaryScene(
   // Realistic frothy water spray mist, fine droplets & mud clods (organic Perlin breakup, zero snowflake polygons!)
   const simClock = clock.fixedStep({ step: 1 / 60 });
   const spray = particles.create(root, view, {
-    capacity: 3200,
+    capacity: 3600,
     step: simClock.step,
     blend: 'over',
     settings: { gravity: [0, -10.8, 0], drag: 1.35 },
@@ -266,9 +278,73 @@ export async function createEstuaryScene(
         const fadeIn = std.smoothstep(0.0, 0.12, ageT);
         const fadeOut = 1.0 - std.smoothstep(0.35, 1.0, ageT);
         const alpha = std.saturate(wisp * particle.color.w * fadeIn * fadeOut);
-        return d.vec4f(std.mul(alpha, particle.color.xyz), alpha);
+        // Dynamically light spray/mud droplets from live sun/moon settings so splashes never glow white at night!
+        const sSet = shading.settings();
+        const isDayP = std.smoothstep(0.28, 0.55, sSet.sunIntensity);
+        const sunElP = std.normalize(sSet.sunDirection).y;
+        const goldP = std.smoothstep(-0.02, 0.14, sunElP) * isDayP;
+        const dayP = std.smoothstep(0.08, 0.36, sunElP) * isDayP;
+        const sprayLight = std.mix(
+          std.mix(d.vec3f(0.14, 0.20, 0.32), d.vec3f(1.05, 0.78, 0.55), goldP),
+          d.vec3f(1.0, 1.0, 1.0),
+          dayP,
+        );
+        const litRgb = std.mul(particle.color.xyz, sprayLight);
+        return d.vec4f(std.mul(alpha, litRgb), alpha);
       })
-      .pipe(noiseCache.inject()),
+      .pipe(noiseCache.inject())
+      .pipe(light.inject()),
+  });
+
+  // Volumetric low-lying coastal sea-mist veils drifting lazily over creeks, sandbars & shipwreck hull.
+  // Dynamically lit on the GPU from live sun settings so they adapt immediately from noon to golden hour to night!
+  const seaMist = particles.create(root, view, {
+    capacity: 120,
+    step: simClock.step,
+    blend: 'over',
+    settings: { gravity: [0, 0.008, 0], drag: 0.16 },
+    soft: { depth: () => screen.textures.depth, reach: 3.2 },
+    shade: tgpu
+      .fn((particle: d.Infer<typeof particles.Particle>, local: d.v2f) => {
+        'use gpu';
+        const r2 = std.dot(local, local);
+        if (r2 >= 1.0) {
+          return d.vec4f(0);
+        }
+        // Wide, silky horizontal sea-fret bank (soft bottom & top, never circular smoke balls!)
+        const vertFade = std.exp(-local.y * local.y * 4.2);
+        const horizFade = std.pow(std.saturate(1.0 - local.x * local.x), 1.8);
+        const stretched = d.vec2f(local.x * 1.15, local.y * 2.4);
+        const n1 =
+          perlin2d.sample(
+            std.add(std.mul(1.25, stretched), d.vec2f(particle.seed * 17.3 + particle.age * 0.07, particle.seed * 9.7)),
+          ) *
+            0.5 +
+          0.5;
+        const n2 =
+          perlin2d.sample(
+            std.add(std.mul(2.6, stretched), d.vec2f(-particle.age * 0.09 + particle.seed * 7.1, particle.seed * 13.3)),
+          ) *
+            0.5 +
+          0.5;
+        const wisp = std.smoothstep(0.06, 0.78, vertFade * horizFade * (0.55 + n1 * 0.50 + n2 * 0.35));
+
+        const ageT = particle.age / std.max(particle.life, 0.01);
+        const fadeIn = std.smoothstep(0.0, 0.035, ageT);
+        const fadeOut = 1.0 - std.smoothstep(0.55, 1.0, ageT);
+
+        // Live time-of-day coastal mist lighting
+        const sSet = shading.settings();
+        const isDayM = std.smoothstep(0.28, 0.55, sSet.sunIntensity);
+        const sunElM = std.normalize(sSet.sunDirection).y;
+        const goldM = std.smoothstep(-0.02, 0.14, sunElM) * isDayM;
+        const dayM = std.smoothstep(0.08, 0.36, sunElM) * isDayM;
+        const mistCol = std.mix(std.mix(MIST_NIGHT, MIST_GOLD, goldM), MIST_DAY, dayM);
+        const alpha = std.saturate(wisp * particle.color.w * fadeIn * fadeOut);
+        return d.vec4f(std.mul(alpha, mistCol), alpha);
+      })
+      .pipe(noiseCache.inject())
+      .pipe(light.inject()),
   });
 
   // Register drawings with prepass, shadow cascades, and main scene pass
@@ -292,14 +368,13 @@ export async function createEstuaryScene(
     light.shadow.add(shipwreck.partsRenderer),
   ];
   const skyBackdrop = environment.background(
-    tgpu.fn(coastalSkyBackdrop).pipe(sky.inject()).pipe(light.inject()),
+    tgpu.fn(createCoastalSkyBackdrop(timeUniform)).pipe(sky.inject()).pipe(light.inject()).pipe(noiseCache.inject()),
     { label: 'coastal-sky-backdrop' },
   );
 
   const sceneDrawn = [
     scene.add(estuaryRender.terrainDrawing),
     scene.add(estuaryRender.horizonDrawing),
-    scene.add(headlands.renderer),
     scene.add(roverVis.renderer),
     scene.add(props.staticRenderer),
     scene.add(props.slipwayRenderer),
@@ -312,7 +387,7 @@ export async function createEstuaryScene(
     scene.add(skyBackdrop),
     scene.add(estuaryRender.waterDrawing),
   ];
-  const fxDrawn = [fxPass.add(spray.drawing)];
+  const fxDrawn = [fxPass.add(seaMist.drawing), fxPass.add(spray.drawing)];
 
   // Precompile every pipeline before lifting the curtain (zero mid-play stalls)
   await pipelines.compile([
@@ -323,6 +398,7 @@ export async function createEstuaryScene(
     light,
     scene,
     fxPass,
+    seaMist,
     spray,
     aa,
     glow,
@@ -332,6 +408,55 @@ export async function createEstuaryScene(
   let cameraMode: CameraMode = 'chase';
   let userOrbitCooldown = 0;
   let simTime = 0;
+
+  // Tactile camera micro-feedback state (zero per-frame allocations)
+  const reducedMotion =
+    typeof window !== 'undefined' &&
+    window.matchMedia &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let camJoltY = 0;
+  let camJoltLat = 0;
+  let camJoltPitch = 0;
+  let prevSpeedMs = 0;
+  let accelSmooth = 0;
+  let mistSeeded = false;
+
+  const seedInitialSeaMist = () => {
+    // Rich layered coastal sea-mist blanket drifting around the shipwreck hull, marsh creeks, slipway & open bay
+    const anchors: ReadonlyArray<readonly [number, number, number]> = [
+      [-6, 10, 14.0],
+      [-2, 16, 15.5],
+      [6, 14, 13.5],
+      [-14, 8, 13.0],
+      [14, 6, 13.5],
+      [-18, 22, 16.0],
+      [12, 24, 15.0],
+      [-4, 30, 16.5],
+      [-26, 14, 17.5],
+      [24, 18, 16.0],
+      [-12, 42, 18.0],
+      [16, 40, 17.5],
+      [-32, 34, 19.0],
+      [28, 34, 18.0],
+      [0, 56, 20.0],
+      [-22, -2, 14.5],
+      [20, -4, 14.0],
+    ];
+    for (let i = 0; i < anchors.length; i++) {
+      const [ax, az, sz] = anchors[i];
+      seaMist.burst({
+        count: 2,
+        position: [ax, field.tideY + 1.05 + (i % 3) * 0.45, az],
+        area: [18, 1.1, 18],
+        velocity: [1.2 + (i % 3) * 0.25, 0.01, 0.45 + (i % 2) * 0.2],
+        scatter: 0.25,
+        color: [1, 1, 1, 0.27 + (i % 3) * 0.04],
+        size: sz,
+        life: 8.5,
+      });
+    }
+    mistSeeded = true;
+  };
 
   const applySettings = () => {
     aa.enable(settings.taa);
@@ -409,7 +534,42 @@ export async function createEstuaryScene(
           break;
         }
       }
-      if (impactMax > 0.12) onImpact(impactMax);
+      if (impactMax > 0.12) {
+        onImpact(impactMax);
+        if (!reducedMotion) {
+          const punch = Math.min(1.0, impactMax * 0.9);
+          camJoltY += punch * 0.26;
+          camJoltLat += (Math.random() - 0.5) * punch * 0.32;
+          camJoltPitch += punch * 0.035;
+        }
+      }
+
+      // Seed initial low coastal sea-mist ribbons on first frame + keep gentle mist banks drifting across the bay
+      if (!mistSeeded) {
+        seedInitialSeaMist();
+      }
+      if (steps > 0 && Math.random() < 0.16) {
+        // Continuous lush coastal sea-mist drifting across the shipwreck, saltmarsh creeks, and open bay
+        const angle = Math.random() * Math.PI * 2;
+        const radius = 18 + Math.random() * 68;
+        const mx = rover.x + Math.cos(angle) * radius;
+        const mz = rover.z + Math.sin(angle) * radius;
+        const clampedX = Math.max(-HALF_WORLD + 8, Math.min(HALF_WORLD - 8, mx));
+        const clampedZ = Math.max(-HALF_WORLD + 8, Math.min(HALF_WORLD - 8, mz));
+        const bedY = field.sample(clampedX, clampedZ, driftSampleScratch).bedY;
+        if (bedY < field.tideY + 2.4) {
+          seaMist.burst({
+            count: 1,
+            position: [clampedX, Math.max(field.tideY, bedY) + 0.85 + Math.random() * 1.4, clampedZ],
+            area: [14, 0.9, 14],
+            velocity: [1.15 + Math.random() * 0.65, 0.01, 0.48 + Math.random() * 0.35],
+            scatter: 0.24,
+            color: [1, 1, 1, 0.26 + Math.random() * 0.08],
+            size: 13.0 + Math.random() * 6.5,
+            life: 7.5 + Math.random() * 3.5,
+          });
+        }
+      }
 
       // Emit wind-blown golden sand drift & subtle coastal sea-mist wisps skimming across the flats
       if (steps > 0 && Math.random() < 0.35) {
@@ -423,13 +583,13 @@ export async function createEstuaryScene(
           area: [1.2, 0.15, 1.2],
           velocity: [2.8 + Math.random() * 1.4, 0.08 + Math.random() * 0.12, 0.9 + Math.random() * 0.6],
           scatter: 0.35,
-          color: overWater ? [0.90, 0.95, 0.98, 0.12] : [0.82, 0.74, 0.56, 0.15],
-          size: overWater ? 0.55 : 0.28,
+          color: overWater ? [mistRgb[0], mistRgb[1], mistRgb[2], 0.14] : [0.82, 0.74, 0.56, 0.15],
+          size: overWater ? 0.65 : 0.28,
           life: 1.6,
         });
       }
 
-      // Emit rich wheel water spray, dark mud clods, dune grass dust, and sinking bubbles
+      // Emit rich wheel water spray, backlit bow-wave sheets, dark mud clods, dune grass dust, and sinking bubbles
       if (steps > 0) {
         const speed = rover.telemetry.speedMs;
         if (rover.telemetry.sinking) {
@@ -443,6 +603,51 @@ export async function createEstuaryScene(
             size: 0.16,
             life: 0.7,
           });
+        }
+
+        // Dramatic backlit bow-wave V-spray sheets bursting off the front corners when plowing through water
+        const frontDepth = Math.max(rover.wheels[0].waterDepth, rover.wheels[1].waterDepth);
+        if (frontDepth > 0.04 && speed > 1.8) {
+          const bowIntensity = Math.min(1.0, (speed - 1.5) / 7.0) * Math.min(1.0, frontDepth / 0.26);
+          const fwdX = Math.sin(rover.yaw);
+          const fwdZ = Math.cos(rover.yaw);
+          const rightX = Math.cos(rover.yaw);
+          const rightZ = -Math.sin(rover.yaw);
+          for (let side = -1; side <= 1; side += 2) {
+            const [bx, by, bz] = rover.localToWorld(side * 1.05, -0.15, 1.85);
+            const sx = rightX * side;
+            const sz = rightZ * side;
+            // Sunlit frothy translucent V-sheet plume
+            spray.burst({
+              count: Math.max(2, Math.round(4 * bowIntensity)),
+              position: [bx, Math.max(field.tideY + 0.06, by), bz],
+              area: [0.35, 0.14, 0.45],
+              velocity: [
+                rover.vx * 0.42 + sx * (2.6 + speed * 0.34) - fwdX * 0.45,
+                1.8 + bowIntensity * 2.4,
+                rover.vz * 0.42 + sz * (2.6 + speed * 0.34) - fwdZ * 0.45,
+              ],
+              scatter: 0.75,
+              color: [0.96, 0.99, 1.0, 0.34 * bowIntensity + 0.12],
+              size: 0.24 + bowIntensity * 0.22,
+              life: 0.56,
+            });
+            // Crisp sparkling water droplets arcing high off the front bumper
+            spray.burst({
+              count: Math.max(3, Math.round(7 * bowIntensity)),
+              position: [bx, Math.max(field.tideY + 0.08, by), bz],
+              area: [0.28, 0.10, 0.35],
+              velocity: [
+                rover.vx * 0.50 + sx * (3.2 + speed * 0.42) + fwdX * 0.35,
+                2.3 + bowIntensity * 3.1,
+                rover.vz * 0.50 + sz * (3.2 + speed * 0.42) + fwdZ * 0.35,
+              ],
+              scatter: 1.1,
+              color: [0.98, 1.0, 1.0, 0.62],
+              size: 0.055 + bowIntensity * 0.045,
+              life: 0.50,
+            });
+          }
         }
         for (let i = 0; i < 6; i++) {
           const w = rover.wheels[i];
@@ -512,22 +717,71 @@ export async function createEstuaryScene(
         }
       }
 
-      // Update camera target & follow angle (starts at reference 3/4 rear-right framing, smooths into chase as speed rises)
+      // Update camera target & follow angle with tactile weight, terrain rumble, impact jolts & buoyancy sway
       if (userOrbitCooldown > 0) userOrbitCooldown = Math.max(0, userOrbitCooldown - dt);
-      const speedBlend = Math.min(1, rover.telemetry.speedMs / 6.0);
-      view.goal.target[0] = rover.x - 1.2 * (1 - speedBlend * 0.7);
-      view.goal.target[1] = rover.y + (cameraMode === 'wheel' ? 0.7 : 1.4);
-      view.goal.target[2] = rover.z + 2.5 * (1 - speedBlend * 0.7);
+      const speedMs = rover.telemetry.speedMs;
+      const speedBlend = Math.min(1, speedMs / 6.0);
+      const rawAccel = dt > 0.001 ? (speedMs - prevSpeedMs) / dt : 0;
+      prevSpeedMs = speedMs;
+      accelSmooth += (Math.max(-6, Math.min(6, rawAccel)) - accelSmooth) * Math.min(1, dt * 5.5);
+
+      // Exponentially damp collision impact jolts
+      const joltDecay = Math.exp(-dt * 9.5);
+      camJoltY *= joltDecay;
+      camJoltLat *= joltDecay;
+      camJoltPitch *= joltDecay;
+
+      let rumbleY = 0;
+      let rumbleX = 0;
+      let swayPitch = 0;
+      let swayYaw = 0;
+      let weightDist = 0;
+
+      if (!reducedMotion && cameraMode !== 'scout') {
+        const modeScale = cameraMode === 'wheel' ? 1.25 : 1.0;
+        const moveScale = Math.min(1, speedMs / 3.5);
+        // Surface roughness: mud slip, grass tussocks, and fast wading add tactile suspension chatter
+        const roughness =
+          0.22 +
+          rover.telemetry.slipIntensity * 0.55 +
+          rover.telemetry.grassRustle * 0.45 +
+          (rover.telemetry.waterDepth > 0.05 ? 0.25 : 0);
+        const microAmp = 0.032 * moveScale * roughness * modeScale;
+        rumbleY =
+          (Math.sin(simTime * 27.3) * 0.6 + Math.sin(simTime * 43.1 + 1.4) * 0.4) * microAmp +
+          camJoltY;
+        rumbleX =
+          (Math.cos(simTime * 21.7 + 0.8) * 0.65 + Math.sin(simTime * 36.9) * 0.35) * microAmp * 0.85 +
+          camJoltLat;
+
+        // Gentle coastal buoyancy heave & sway when floating in deep water
+        if (rover.telemetry.floating) {
+          rumbleY += Math.sin(simTime * 2.1) * 0.08;
+          swayPitch = Math.sin(simTime * 1.6 + 0.5) * 0.012;
+          swayYaw = Math.cos(simTime * 1.3) * 0.016;
+        }
+        // Subtle longitudinal acceleration weight (pulls slightly back under hard throttle, leans in on braking)
+        weightDist = accelSmooth * 0.14;
+      }
+
+      const rightXCam = Math.cos(rover.yaw);
+      const rightZCam = -Math.sin(rover.yaw);
+      view.goal.target[0] = rover.x - 1.2 * (1 - speedBlend * 0.7) + rightXCam * rumbleX;
+      view.goal.target[1] = rover.y + (cameraMode === 'wheel' ? 0.7 : 1.4) + rumbleY;
+      view.goal.target[2] = rover.z + 2.5 * (1 - speedBlend * 0.7) + rightZCam * rumbleX;
 
       if (userOrbitCooldown <= 0) {
         if (cameraMode === 'chase') {
-          view.goal.yaw = rover.yaw + Math.PI + (0.36 * (1 - speedBlend * 0.55));
-          view.goal.pitch = 0.22;
-          view.goal.distance = 11.2 + Math.min(2.8, rover.telemetry.speedMs * 0.22);
+          view.goal.yaw = rover.yaw + Math.PI + (0.36 * (1 - speedBlend * 0.55)) + swayYaw;
+          view.goal.pitch = 0.22 + swayPitch + camJoltPitch;
+          view.goal.distance = Math.max(
+            9.6,
+            11.2 + Math.min(2.8, speedMs * 0.22) + weightDist,
+          );
         } else if (cameraMode === 'wheel') {
-          view.goal.yaw = rover.yaw + Math.PI * 0.72;
-          view.goal.pitch = 0.14;
-          view.goal.distance = 6.2;
+          view.goal.yaw = rover.yaw + Math.PI * 0.72 + swayYaw;
+          view.goal.pitch = 0.14 + swayPitch + camJoltPitch;
+          view.goal.distance = 6.2 + weightDist * 0.5;
         } else {
           view.goal.pitch = 0.82;
           view.goal.distance = 52;
@@ -556,10 +810,15 @@ export async function createEstuaryScene(
         }
       }
 
-      // Update GPU splash/mud particles
+      // Update GPU sea-mist & splash/mud particles
       const pPass = frame.encoder.beginComputePass();
+      seaMist.spawn(pPass);
       spray.spawn(pPass);
-      for (let s = 0; s < steps; s++) spray.step(pPass);
+      for (let s = 0; s < steps; s++) {
+        seaMist.step(pPass);
+        spray.step(pPass);
+      }
+      seaMist.compact(pPass, simClock.ahead);
       spray.compact(pPass, simClock.ahead);
       pPass.end();
 
@@ -587,9 +846,9 @@ export async function createEstuaryScene(
       screen.destroy();
       early.destroy();
       spray.destroy();
+      seaMist.destroy();
       seabirds.destroy();
       shipwreck.destroy();
-      headlands.destroy();
       roverVis.destroy();
       props.destroy();
       estuaryRender.destroy();
