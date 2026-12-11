@@ -47,7 +47,8 @@ export interface WheelState {
   moisture: number;
   slipRatio: number;
   grounded: boolean;
-  mudCoat: number; // 0..1 visual mud coverage on tire
+  mudCoat: number; // 0..1 visual mud/dirt coverage on tire
+  wetness: number; // 0..1 water carried on tire tread (for wet wood tracks)
 }
 
 export interface VehicleTelemetry {
@@ -151,6 +152,7 @@ export class AmphibiousRover {
       slipRatio: 0,
       grounded: true,
       mudCoat: 0,
+      wetness: 0,
     }));
     this.reset(field);
   }
@@ -183,6 +185,7 @@ export class AmphibiousRover {
       w.angularVel = 0;
       w.sinkage = 0;
       w.mudCoat = 0.15;
+      w.wetness = 0.25;
     }
     this.updateWheelWorldPositions();
   }
@@ -425,10 +428,26 @@ export class AmphibiousRover {
         w.slipRatio = Math.abs(rawSlip);
         slipSum += w.slipRatio * s.moisture;
 
+        if (s.waterDepth > 0.025) {
+          w.wetness = Math.min(1, w.wetness + dt * 3.8);
+        } else if (!s.onSlipway && s.moisture > 0.35 && Math.abs(wheelSpeed) > 0.25) {
+          w.wetness = Math.min(s.moisture * 0.85, w.wetness + dt * 0.65);
+        } else {
+          // Tires gradually dry / transfer water onto dry sand, grass, or timber planks as they roll
+          w.wetness = Math.max(0, w.wetness - dt * (0.015 + Math.abs(wheelSpeed) * 0.024));
+        }
+
         if (s.waterDepth > 0.16) {
           w.mudCoat = Math.max(0, w.mudCoat - dt * 0.45 * (1 + Math.abs(vForward) * 0.2));
-        } else if (s.moisture > 0.3 && Math.abs(wheelSpeed) > 0.4) {
-          w.mudCoat = Math.min(1, w.mudCoat + dt * 0.25 * s.moisture);
+        } else if (!s.onSlipway && Math.abs(wheelSpeed) > 0.35) {
+          if (s.moisture > 0.3) {
+            w.mudCoat = Math.min(1, w.mudCoat + dt * 0.28 * s.moisture);
+          } else if (w.mudCoat < 0.48) {
+            // Dry sand, dirt track, or grass still dusts the tire tread lightly
+            w.mudCoat = Math.min(0.48, w.mudCoat + dt * 0.24);
+          }
+        } else if (s.onSlipway && Math.abs(wheelSpeed) > 0.2) {
+          w.mudCoat = Math.max(0, w.mudCoat - dt * Math.abs(wheelSpeed) * 0.018);
         }
       } else {
         w.grounded = false;
@@ -437,6 +456,11 @@ export class AmphibiousRover {
         w.slipRatio = 0;
         w.angularVel = effThrottle * 11;
         w.spinAngle += w.angularVel * dt;
+        if (s.waterDepth > 0.04) {
+          w.wetness = Math.min(1, w.wetness + dt * 3.5);
+        } else {
+          w.wetness = Math.max(0, w.wetness - dt * 0.02);
+        }
       }
 
       if (s.waterDepth > 0.04) {

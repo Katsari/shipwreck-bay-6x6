@@ -5,8 +5,10 @@ import { perlin2d } from '@typegpu/noise';
 import { d, std, type TgpuRoot, type TgpuUniform } from 'typegpu';
 import type { WorldPropsLayout } from '../sim/colliders.ts';
 import { baseEstuaryHeight, SLIPWAY, type BeaconDef } from '../sim/estuary-field.ts';
+import { BRIDGE_RES_X, BRIDGE_RES_Z, type WaterMudSim } from './water-mud-sim.ts';
 
 const TIMBER_WOOD = srgbToLinear(d.vec3f(0.41, 0.36, 0.29));
+const TIMBER_DIRT_TRACK = srgbToLinear(d.vec3f(0.49, 0.41, 0.30));
 const TIMBER_CURB = srgbToLinear(d.vec3f(0.28, 0.24, 0.19));
 const PILING_DARK = srgbToLinear(d.vec3f(0.21, 0.18, 0.14));
 const DRIFTWOOD_BLEACHED = srgbToLinear(d.vec3f(0.58, 0.54, 0.47));
@@ -302,16 +304,88 @@ export function createCoastalProps(
   layout: WorldPropsLayout,
   timeUniform: TgpuUniform<d.F32>,
   noiseCache: { inject(): any },
+  sim: WaterMudSim,
   seed = 1337,
 ) {
+  const tideUniform = root.createUniform(d.f32, 0.05);
   const boxMesh = pool.add(meshes.box({ width: 1, height: 1, depth: 1 }));
   const cylMesh = pool.add(meshes.cylinder({ radius: 0.5, height: 1, radialSegments: 12 }));
   const marshMesh = pool.add({ meshes: [buildSaltmarshMatMesh()], images: [] }).meshes[0];
   const marramMesh = pool.add({ meshes: [buildMarramTussockMesh()], images: [] }).meshes[0];
   const boulderMesh = pool.add({ meshes: [buildBoulderMesh()], images: [] }).meshes[0];
 
-  // 1. Static props: timber slipway, upgraded beacons, groynes, boulders, driftwood
+  // 1. Static props: timber slipway curbs/pilings, beacons, groynes, driftwood
   const staticProps = instances.create(root, pool, { capacity: 420 });
+
+  // Dedicated weathered coastal timber shader for the bridge planks with live wet & dirt tire marks
+  const bridgeMarks = sim.bridgeMarksRead;
+  const SlipwayKind = instances.define('SlipwayTimber', {
+    material: (pixel, base) => {
+      'use gpu';
+      const p = pixel.point.position;
+      const n = pixel.point.normal;
+
+      // Weathered wood grain stretched along each plank's X axis
+      const grain = perlin2d.sample(d.vec2f(p.x * 1.4, p.z * 14.5)) * 0.5 + 0.5;
+      const fiber = perlin2d.sample(d.vec2f(p.x * 4.2, p.z * 42.0)) * 0.5 + 0.5;
+      const knot = perlin2d.sample(d.vec2f(p.x * 2.2 + 5.0, p.z * 4.5)) * 0.5 + 0.5;
+      let col = std.mul(
+        base.color,
+        0.80 + grain * 0.28 + (fiber - 0.5) * 0.16 - std.pow(knot, 5.0) * 0.18,
+      );
+
+      // Bilinear sample of the 64x192 (~10 cm) bridge tire-mark map (x = wetness, y = dirt)
+      const u = std.clamp(
+        (p.x - d.f32(SLIPWAY.x - SLIPWAY.width * 0.5)) / d.f32(SLIPWAY.width),
+        0.0,
+        1.0,
+      );
+      const v = std.clamp(
+        (p.z - d.f32(SLIPWAY.zStart)) / d.f32(SLIPWAY.zEnd - SLIPWAY.zStart),
+        0.0,
+        1.0,
+      );
+      const fx = u * d.f32(BRIDGE_RES_X - 1);
+      const fz = v * d.f32(BRIDGE_RES_Z - 1);
+      const ix0 = d.u32(std.floor(fx));
+      const iz0 = d.u32(std.floor(fz));
+      const ix1 = std.min(d.u32(BRIDGE_RES_X - 1), ix0 + 1);
+      const iz1 = std.min(d.u32(BRIDGE_RES_Z - 1), iz0 + 1);
+      const tx = fx - std.floor(fx);
+      const tz = fz - std.floor(fz);
+
+      const m00 = bridgeMarks.$[iz0 * BRIDGE_RES_X + ix0];
+      const m10 = bridgeMarks.$[iz0 * BRIDGE_RES_X + ix1];
+      const m01 = bridgeMarks.$[iz1 * BRIDGE_RES_X + ix0];
+      const m11 = bridgeMarks.$[iz1 * BRIDGE_RES_X + ix1];
+      const mark = std.mix(std.mix(m00, m10, tx), std.mix(m01, m11, tx), tz);
+
+      const topMask = std.smoothstep(0.45, 0.85, n.y);
+      const tread = std.sin(p.z * 20.0 + std.abs(p.x - d.f32(SLIPWAY.x)) * 8.0) * 0.5 + 0.5;
+
+      // Water wicks slightly along porous wood fibers + natural tidal wetting near waterline
+      const rawWet = mark.x * topMask;
+      const wickedWet = std.saturate(
+        rawWet * (0.85 + grain * 0.32) + std.smoothstep(0.08, 0.45, rawWet) * (fiber - 0.5) * 0.16,
+      );
+      const tideWet = 1.0 - std.smoothstep(tideUniform.$ - 0.02, tideUniform.$ + 0.24, p.y + (grain - 0.5) * 0.05);
+      const wet = std.saturate(std.max(wickedWet, tideWet * 0.92));
+
+      // Dry dusty sand/earth tracks when wheels carry dirt without being soaked
+      const dirt = std.saturate(mark.y * topMask * (0.82 + tread * 0.28) * (1.0 - wet * 0.42));
+      col = std.mix(col, TIMBER_DIRT_TRACK, dirt * 0.58);
+
+      // Wet porous wood darkens deeply and warms in hue, with realistic satin-wet wood fiber sheen (not glass)
+      const wetTimberCol = std.mul(col, d.vec3f(0.32, 0.29, 0.25));
+      col = std.mix(col, wetTimberCol, std.smoothstep(0.04, 0.72, wet) * (0.86 + tread * 0.14));
+
+      let rough = std.mix(d.f32(0.88), d.f32(0.95), dirt * 0.75);
+      rough = std.mix(rough, d.f32(0.28) + (1.0 - fiber) * 0.08, std.smoothstep(0.15, 0.85, wet));
+      return materials.glossy(col, rough);
+    },
+  });
+
+  const slipwayInstances = instances.create(root, pool, { kind: SlipwayKind, capacity: 40 });
 
   const plankCount = 32;
   const slipLen = SLIPWAY.zEnd - SLIPWAY.zStart;
@@ -338,15 +412,16 @@ export function createCoastalProps(
     const z = SLIPWAY.zStart + t * slipLen;
     const y = 0.08 + t * (SLIPWAY.topY - 0.08) + 0.03;
     const shade = 0.84 + ((i * 17) % 7) * 0.045;
-    staticProps.add(boxMesh, {
+    slipwayInstances.add(boxMesh, {
       position: [SLIPWAY.x, y, z],
       rotation: [qSlip[0], qSlip[1], qSlip[2], qSlip[3]],
       scale: [SLIPWAY.width - 0.5, 0.14, 0.62],
       color: [TIMBER_WOOD.x * shade, TIMBER_WOOD.y * shade, TIMBER_WOOD.z * shade],
-      roughness: 0.9,
+      roughness: 0.88,
       metallic: 0,
     });
   }
+  slipwayInstances.flush();
 
   for (let i = 0; i <= 9; i++) {
     const t = i / 9;
@@ -591,10 +666,12 @@ export function createCoastalProps(
 
   return {
     staticRenderer: staticProps.renderer(),
+    slipwayRenderer: slipwayInstances.renderer().pipe(noiseCache.inject()),
     boulderRenderer: boulderInstances.renderer().pipe(noiseCache.inject()),
     grassRenderer: grassInstances.renderer(),
 
-    updateBeacons(time: number, tagged: readonly boolean[]) {
+    updateBeacons(time: number, tagged: readonly boolean[], tideY = 0.05) {
+      tideUniform.write(tideY);
       const pulse = 0.35 + 0.65 * Math.pow(Math.max(0, Math.sin(time * 3.2)), 4);
       for (let i = 0; i < beaconLampIds.length; i++) {
         if (tagged[i]) {
@@ -614,6 +691,7 @@ export function createCoastalProps(
 
     destroy() {
       staticProps.destroy();
+      slipwayInstances.destroy();
       boulderInstances.destroy();
       grassInstances.destroy();
     },

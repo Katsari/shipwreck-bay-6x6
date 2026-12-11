@@ -235,7 +235,7 @@ export async function createEstuaryScene(
   const estuaryRender = createEstuaryRender(root, waterMudSim, sky, noiseCache);
   const headlands = createCoastalHeadlands(root, pool, noiseCache);
   const roverVis = await createRoverVisual(root, pool);
-  const props = createCoastalProps(root, pool, field.beacons, layout, timeUniform, noiseCache, seed);
+  const props = createCoastalProps(root, pool, field.beacons, layout, timeUniform, noiseCache, waterMudSim, seed);
   const shipwreck = createShipwreck(root, pool, layout.shipwreck, noiseCache);
   const seabirds = createSeabirds(root, pool, timeUniform);
 
@@ -276,6 +276,7 @@ export async function createEstuaryScene(
     prepass.add(estuaryRender.terrainDrawing),
     prepass.add(roverVis.renderer),
     prepass.add(props.staticRenderer),
+    prepass.add(props.slipwayRenderer),
     prepass.add(props.boulderRenderer),
     prepass.add(shipwreck.hullRenderer),
     prepass.add(shipwreck.cabinRenderer),
@@ -284,6 +285,7 @@ export async function createEstuaryScene(
   const shadowCasters = [
     light.shadow.add(roverVis.renderer),
     light.shadow.add(props.staticRenderer),
+    light.shadow.add(props.slipwayRenderer),
     light.shadow.add(props.boulderRenderer),
     light.shadow.add(shipwreck.hullRenderer),
     light.shadow.add(shipwreck.cabinRenderer),
@@ -300,6 +302,7 @@ export async function createEstuaryScene(
     scene.add(headlands.renderer),
     scene.add(roverVis.renderer),
     scene.add(props.staticRenderer),
+    scene.add(props.slipwayRenderer),
     scene.add(props.boulderRenderer),
     scene.add(props.grassRenderer),
     scene.add(shipwreck.hullRenderer),
@@ -536,7 +539,7 @@ export async function createEstuaryScene(
       roverVis.update(rover);
       roverVis.flush(frame);
       seabirds.update(simTime, frame);
-      props.updateBeacons(simTime, game.taggedBeacons);
+      props.updateBeacons(simTime, game.taggedBeacons, field.tideY);
       estuaryRender.update(simTime, field.tideY, settings.debugMode);
 
       // Rebake environment sky if sun hour moved

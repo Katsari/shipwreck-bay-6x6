@@ -13,6 +13,12 @@ const CELLS = SIM_RES * SIM_RES;
 const WG = 8;
 const GROUPS = Math.ceil(SIM_RES / WG);
 
+export const BRIDGE_RES_X = 64;
+export const BRIDGE_RES_Z = 192;
+const BRIDGE_CELLS = BRIDGE_RES_X * BRIDGE_RES_Z;
+const BRIDGE_GROUPS_X = Math.ceil(BRIDGE_RES_X / WG);
+const BRIDGE_GROUPS_Z = Math.ceil(BRIDGE_RES_Z / WG);
+
 export const SimParams = d.struct({
   dt: d.f32,
   tideY: d.f32,
@@ -27,6 +33,7 @@ export const SimParams = d.struct({
 export const WheelImpulse = d.struct({
   posAndRad: d.vec4f, // x, z, radius, sinkRate
   motion: d.vec4f, // slip, waterWave, fwdX, fwdZ
+  carry: d.vec4f, // wetness, mudCoat, groundedSpeed, 0
 });
 
 export type SimDebugMode = 'final' | 'water' | 'velocity' | 'mud' | 'silt';
@@ -37,6 +44,7 @@ export function createWaterMudSim(root: TgpuRoot, seed = 1337) {
   const initialState = new Float32Array(CELLS * 4);
   const initialFlux = new Float32Array(CELLS * 4);
   const initialVel = new Float32Array(CELLS * 2);
+  const initialBridgeMarks = new Float32Array(BRIDGE_CELLS * 2);
 
   for (let iz = 0; iz < SIM_RES; iz++) {
     const z = ((iz + 0.5) / SIM_RES) * WORLD_SIZE - HALF_WORLD;
@@ -62,6 +70,7 @@ export function createWaterMudSim(root: TgpuRoot, seed = 1337) {
   const fluxABuf = root.createBuffer(d.arrayOf(d.vec4f, CELLS)).$usage('storage');
   const fluxBBuf = root.createBuffer(d.arrayOf(d.vec4f, CELLS)).$usage('storage');
   const velBuf = root.createBuffer(d.arrayOf(d.vec2f, CELLS)).$usage('storage');
+  const bridgeMarksBuf = root.createBuffer(d.arrayOf(d.vec2f, BRIDGE_CELLS)).$usage('storage');
 
   const paramsUniform = root.createUniform(SimParams, {
     dt: 1 / 60,
@@ -83,6 +92,7 @@ export function createWaterMudSim(root: TgpuRoot, seed = 1337) {
     fluxABuf.write(initialFlux.buffer);
     fluxBBuf.write(initialFlux.buffer);
     velBuf.write(initialVel.buffer);
+    bridgeMarksBuf.write(initialBridgeMarks.buffer);
   };
   writeInitialData();
 
@@ -97,6 +107,8 @@ export function createWaterMudSim(root: TgpuRoot, seed = 1337) {
   const fluxBMut = fluxBBuf.as('mutable');
   const velMut = velBuf.as('mutable');
   const velRead = velBuf.as('readonly');
+  const bridgeMarksMut = bridgeMarksBuf.as('mutable');
+  const bridgeMarksRead = bridgeMarksBuf.as('readonly');
   const wheelsRead = wheelsBuf.as('readonly');
 
   // Pass 1: Wheel-mud displacement, chevron tread imprint, water bow-wave push, and silt injection.
@@ -315,17 +327,67 @@ export function createWaterMudSim(root: TgpuRoot, seed = 1337) {
     stateAMut.$[idx] = d.vec4f(stateBRead.$[idx]);
   });
 
+  // Pass 5: High-resolution (~10 cm) wooden bridge tire-mark map (wetness when wheels are wet, dirt/sand otherwise)
+  const bridgeMarkStep = tgpu.computeFn({
+    workgroupSize: [WG, WG],
+    in: { gid: d.builtin.globalInvocationId },
+  })(({ gid }) => {
+    'use gpu';
+    if (gid.x >= BRIDGE_RES_X || gid.y >= BRIDGE_RES_Z) {
+      return;
+    }
+    const idx = gid.y * BRIDGE_RES_X + gid.x;
+    const p = paramsUniform.$;
+    const u = (d.f32(gid.x) + 0.5) / d.f32(BRIDGE_RES_X);
+    const v = (d.f32(gid.y) + 0.5) / d.f32(BRIDGE_RES_Z);
+    const wx = p.slipwayX - p.slipwayHalfW + u * (p.slipwayHalfW * 2.0);
+    const wz = p.slipwayZ0 + v * (p.slipwayZ1 - p.slipwayZ0);
+
+    let mark = d.vec2f(bridgeMarksMut.$[idx]);
+    // Wet timber slowly evaporates in coastal sun (~2 min full dry); dry dirt stays until washed/reset
+    mark.x = std.max(d.f32(0), mark.x - p.dt * 0.0085);
+
+    for (let i = 0; i < 6; i++) {
+      const w = wheelsRead.$[i];
+      const groundedSpeed = w.carry.z;
+      if (groundedSpeed > 0.05) {
+        const dx = wx - w.posAndRad.x;
+        const dz = wz - w.posAndRad.y;
+        const tireRad = w.posAndRad.z * 0.62;
+        const distSq = dx * dx + dz * dz;
+        if (distSq < tireRad * tireRad) {
+          const dist = std.sqrt(distSq);
+          const falloff = std.smoothstep(1.0, 0.24, dist / tireRad);
+          const wet = w.carry.x;
+          const dirt = w.carry.y;
+          // Only leave wet wood marks when the tire itself is actually wet
+          if (wet > 0.04) {
+            mark.x = std.max(mark.x, falloff * wet);
+          }
+          // Otherwise (or alongside wetness), transfer matte sand/earth/mud from the tire tread
+          if (dirt > 0.04) {
+            mark.y = std.max(mark.y, falloff * dirt * 0.88);
+          }
+        }
+      }
+    }
+
+    bridgeMarksMut.$[idx] = d.vec2f(mark);
+  });
+
   const wheelPipeline = root.createComputePipeline({ compute: wheelInteract });
   const fluxPipeline = root.createComputePipeline({ compute: fluxStep });
   const integratePipeline = root.createComputePipeline({ compute: integrateStep });
   const copyPipeline = root.createComputePipeline({ compute: copyBack });
+  const bridgeMarkPipeline = root.createComputePipeline({ compute: bridgeMarkStep });
 
-  const wheelScratch = new Float32Array(6 * 8);
+  const wheelScratch = new Float32Array(6 * 12);
 
   return {
     stateRead: stateARead,
     baseRead,
     velRead,
+    bridgeMarksRead,
     reset: writeInitialData,
 
     uploadWheels(rover: AmphibiousRover, dt: number) {
@@ -334,7 +396,7 @@ export function createWaterMudSim(root: TgpuRoot, seed = 1337) {
       const speed = rover.telemetry.speedMs;
       for (let i = 0; i < 6; i++) {
         const w = rover.wheels[i];
-        const o = i * 8;
+        const o = i * 12;
         wheelScratch[o + 0] = w.worldX;
         wheelScratch[o + 1] = w.worldZ;
         wheelScratch[o + 2] = rover.tireMode.width * 0.95;
@@ -346,6 +408,10 @@ export function createWaterMudSim(root: TgpuRoot, seed = 1337) {
         wheelScratch[o + 5] = w.waterDepth > 0.02 ? Math.min(1.5, speed * 0.2 + Math.abs(w.angularVel) * 0.05) : 0;
         wheelScratch[o + 6] = fwdX;
         wheelScratch[o + 7] = fwdZ;
+        wheelScratch[o + 8] = w.wetness;
+        wheelScratch[o + 9] = w.mudCoat;
+        wheelScratch[o + 10] = w.grounded ? 0.25 + speed : 0;
+        wheelScratch[o + 11] = 0;
       }
       wheelsBuf.write(wheelScratch.buffer);
     },
@@ -355,6 +421,8 @@ export function createWaterMudSim(root: TgpuRoot, seed = 1337) {
       const pass = encoder.beginComputePass();
       pass.setPipeline(wheelPipeline);
       pass.dispatchWorkgroups(GROUPS, GROUPS);
+      pass.setPipeline(bridgeMarkPipeline);
+      pass.dispatchWorkgroups(BRIDGE_GROUPS_X, BRIDGE_GROUPS_Z);
       pass.setPipeline(fluxPipeline);
       pass.dispatchWorkgroups(GROUPS, GROUPS);
       pass.setPipeline(integratePipeline);
@@ -367,6 +435,7 @@ export function createWaterMudSim(root: TgpuRoot, seed = 1337) {
     initAsync: async () => {
       await Promise.all([
         wheelPipeline.initAsync(),
+        bridgeMarkPipeline.initAsync(),
         fluxPipeline.initAsync(),
         integratePipeline.initAsync(),
         copyPipeline.initAsync(),
@@ -380,6 +449,7 @@ export function createWaterMudSim(root: TgpuRoot, seed = 1337) {
       fluxABuf.destroy();
       fluxBBuf.destroy();
       velBuf.destroy();
+      bridgeMarksBuf.destroy();
       wheelsBuf.destroy();
     },
   };
