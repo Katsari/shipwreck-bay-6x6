@@ -333,9 +333,20 @@ export function createEstuaryRender(
       const mudPatch = std.smoothstep(0.58, 0.92, moisture) * std.smoothstep(0.32, 0.74, nMacro * 0.6 + nMed * 0.4);
       albedo = std.mix(albedo, WET_MUD, mudPatch * 0.75);
 
-      // 2) Continuous lush velvety saltmarsh turf on flat SCREEN-LEFT (+X) islands + sharp dark eroded peaty mudbanks
-      const isMarshZone = std.smoothstep(9.0, 18.0, v.world.x) * std.smoothstep(-30.0, -14.0, v.world.z);
-      const marshTop = isMarshZone * std.smoothstep(0.32, 0.50, v.world.y) * (1 - std.smoothstep(0.05, 0.14, slope));
+      // 2) Saltmarsh turf strictly inside the exact 3D marsh-grass bounds (NEVER paint bare sandbars/causeways green!)
+      const isMarshZone =
+        std.smoothstep(9.5, 13.5, v.world.x) *
+        (1.0 - std.smoothstep(82.0, 90.0, v.world.x)) *
+        std.smoothstep(-28.0, -22.0, v.world.z) *
+        (1.0 - std.smoothstep(44.0, 52.0, v.world.z));
+      const dryTerrain = 1.0 - std.smoothstep(0.008, 0.045, v.sim.y);
+      const rawMarshTop =
+        isMarshZone *
+        dryTerrain *
+        std.smoothstep(0.32, 0.48, v.world.y) *
+        (1.0 - std.smoothstep(1.9, 2.4, v.world.y)) *
+        (1.0 - std.smoothstep(0.05, 0.13, slope));
+      const marshTop = std.smoothstep(0.20, 0.72, rawMarshTop);
       const marshBank =
         isMarshZone *
         std.smoothstep(0.04, 0.13, slope) *
