@@ -47,6 +47,7 @@ export interface WheelState {
   moisture: number;
   slipRatio: number;
   grounded: boolean;
+  onSlipway: boolean;
   mudCoat: number; // 0..1 visual mud/dirt coverage on tire
   wetness: number; // 0..1 water carried on tire tread (for wet wood tracks)
 }
@@ -167,6 +168,7 @@ export class AmphibiousRover {
       moisture: 0,
       slipRatio: 0,
       grounded: true,
+      onSlipway: false,
       mudCoat: 0,
       wetness: 0,
     }));
@@ -202,6 +204,7 @@ export class AmphibiousRover {
       w.spinAngle = 0;
       w.angularVel = 0;
       w.sinkage = 0;
+      w.onSlipway = false;
       w.mudCoat = 0.15;
       w.wetness = 0.25;
     }
@@ -354,6 +357,7 @@ export class AmphibiousRover {
 
       w.waterDepth = s.waterDepth;
       w.moisture = onRock ? 0.08 : s.moisture;
+      w.onSlipway = s.onSlipway;
       moistureSum += w.moisture;
       waterDepthSum += s.waterDepth;
       grassSum += onRock ? 0 : s.grassDensity;

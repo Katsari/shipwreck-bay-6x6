@@ -54,8 +54,8 @@ const coastalGrade = (color: d.v3f, _uv: d.v2f) => {
   'use gpu';
   // Crisp sunlit coastal color grade: preserve rich blues/greens/yellows with clean contrast
   const lum = tone.luminance(color);
-  // Subtle saturation lift (vibrance) so sunlit coastal sky, turquoise water, and yellow rover pop naturally
-  const sat = std.mix(d.vec3f(lum), color, d.f32(1.16));
+  // Subtle natural saturation lift so sunlit coastal sky, turquoise water, and yellow rover read photographically
+  const sat = std.mix(d.vec3f(lum), color, d.f32(1.05));
   // Subtle cool-shadow / warm-sunlight split tone
   const lMask = std.saturate(lum * 1.5);
   const split = std.mul(sat, std.mix(d.vec3f(0.96, 0.99, 1.03), d.vec3f(1.03, 1.01, 0.97), lMask));
@@ -133,7 +133,11 @@ export async function createEstuaryScene(
 
   const ambientLight = (material: shading.Material, point: shading.Point) => {
     'use gpu';
-    return environment.occluded(material, point, ao.at(point.position));
+    const occ = ao.at(point.position);
+    return std.add(
+      environment.occluded(material, point, occ),
+      std.mul(occ, shading.hemisphere(material, point)),
+    );
   };
 
   const light = lighting.create(root, {
@@ -172,16 +176,31 @@ export async function createEstuaryScene(
       ? [0.46, 0.62, 0.92]
       : [rawCol[0] * vis, rawCol[1] * vis, rawCol[2] * vis];
 
-    const sunIntensity = isNight ? 0.26 : (0.35 + duskT * 1.45 + dayT * 0.95) * vis;
-    const skyIntensity = isNight ? 0.55 : 0.55 + duskT * 0.18 + dayT * 0.27;
-    const exposure = isNight ? 1.08 : 1.12 - duskT * 0.12 - dayT * 0.14;
+    const sunIntensity = isNight ? 0.26 : (0.36 + duskT * 1.50 + dayT * 1.10) * vis;
+    const skyIntensity = isNight ? 0.55 : 0.56 + duskT * 0.19 + dayT * 0.28;
+    const exposure = isNight ? 1.08 : 1.10 - duskT * 0.10 - dayT * 0.11;
+
+    const g = duskT * (1 - dayT);
+    const skyTop: [number, number, number] = isNight
+      ? [0.010, 0.018, 0.044]
+      : [
+          0.075 * dayT + 0.06 * g + 0.012 * (1 - duskT),
+          0.145 * dayT + 0.085 * g + 0.020 * (1 - duskT),
+          0.255 * dayT + 0.16 * g + 0.048 * (1 - duskT),
+        ];
+    const skyBottom: [number, number, number] = isNight
+      ? [0.007, 0.011, 0.022]
+      : [
+          0.085 * dayT + 0.07 * g + 0.009 * (1 - duskT),
+          0.078 * dayT + 0.055 * g + 0.012 * (1 - duskT),
+          0.062 * dayT + 0.042 * g + 0.022 * (1 - duskT),
+        ];
 
     if (isNight) {
       mistRgb[0] = 0.22;
       mistRgb[1] = 0.30;
       mistRgb[2] = 0.44;
     } else {
-      const g = duskT * (1 - dayT);
       mistRgb[0] = 0.82 * dayT + 0.98 * g + 0.34 * (1 - duskT);
       mistRgb[1] = 0.90 * dayT + 0.74 * g + 0.38 * (1 - duskT);
       mistRgb[2] = 0.96 * dayT + 0.54 * g + 0.48 * (1 - duskT);
@@ -191,8 +210,8 @@ export async function createEstuaryScene(
       sunDirection: activeDir,
       sunColor: activeCol,
       sunIntensity,
-      skyTop: [0.008, 0.015, 0.038],
-      skyBottom: [0.012, 0.018, 0.032],
+      skyTop,
+      skyBottom,
     });
     sky.settings.patch({ intensity: skyIntensity });
     final.settings.patch({ exposure });
@@ -342,8 +361,71 @@ export async function createEstuaryScene(
         const goldM = std.smoothstep(-0.02, 0.14, sunElM) * isDayM;
         const dayM = std.smoothstep(0.08, 0.36, sunElM) * isDayM;
         const mistCol = std.mix(std.mix(MIST_NIGHT, MIST_GOLD, goldM), MIST_DAY, dayM);
-        const alpha = std.saturate(wisp * particle.color.w * fadeIn * fadeOut);
+        // Keep golden hour & night atmospheric while clearing daytime foreground/midground haze
+        const mistDayScale = std.mix(d.f32(0.88), d.f32(0.24), dayM);
+        const alpha = std.saturate(wisp * particle.color.w * fadeIn * fadeOut * mistDayScale);
         return d.vec4f(std.mul(alpha, mistCol), alpha);
+      })
+      .pipe(noiseCache.inject())
+      .pipe(light.inject()),
+  });
+
+  // Sunlit dry-sand dust wake: soft, airy champagne-sand wisps kicked up behind wheels on dry/damp sand
+  const sandDust = particles.create(root, view, {
+    capacity: 1400,
+    step: simClock.step,
+    blend: 'over',
+    settings: { gravity: [0, -0.85, 0], drag: 2.5 },
+    soft: { depth: () => screen.textures.depth, reach: 0.58 },
+    update: (p: d.Infer<typeof particles.Particle>, dt: number) => {
+      'use gpu';
+      let next = particles.Particle(p);
+      next.size = p.size * (1.0 + 0.55 * dt);
+      next.velocity.x += 0.35 * dt;
+      next.velocity.z += 0.14 * dt;
+      return next;
+    },
+    shade: tgpu
+      .fn((particle: d.Infer<typeof particles.Particle>, local: d.v2f) => {
+        'use gpu';
+        const r2 = std.dot(local, local);
+        if (r2 >= 1.0) {
+          return d.vec4f(0);
+        }
+        const ageT = particle.age / std.max(particle.life, 0.01);
+        const nUv1 = std.add(
+          std.mul(1.65, local),
+          d.vec2f(particle.seed * 19.3 + particle.age * 0.25, particle.seed * 11.7 - particle.age * 0.18),
+        );
+        const nUv2 = std.add(
+          std.mul(3.4, local),
+          d.vec2f(-particle.age * 0.32 + particle.seed * 7.9, particle.seed * 23.1),
+        );
+        const n1 = perlin2d.sample(nUv1) * 0.5 + 0.5;
+        const n2 = perlin2d.sample(nUv2) * 0.5 + 0.5;
+        const radial = std.pow(1.0 - r2, 1.85);
+        const wisp = std.smoothstep(0.12, 0.84, radial * (0.48 + n1 * 0.52 + n2 * 0.28));
+        const fadeIn = std.smoothstep(0.0, 0.14, ageT);
+        const fadeOut = 1.0 - std.smoothstep(0.24, 1.0, ageT);
+        const alpha = std.saturate(wisp * particle.color.w * fadeIn * fadeOut);
+
+        // Lit by live sun/moon settings so dry-sand wisps glow warmly in daylight and dim naturally at dusk/night
+        const sSet = shading.settings();
+        const isDayD = std.smoothstep(0.28, 0.55, sSet.sunIntensity);
+        const sunElD = std.normalize(sSet.sunDirection).y;
+        const goldD = std.smoothstep(-0.02, 0.14, sunElD) * isDayD;
+        const dayD = std.smoothstep(0.08, 0.36, sunElD) * isDayD;
+        const sunScale = std.clamp(sSet.sunIntensity * 0.34, d.f32(0.16), d.f32(1.12));
+        const dustLight = std.mul(
+          sunScale,
+          std.mix(
+            std.mix(d.vec3f(0.18, 0.24, 0.36), d.vec3f(1.12, 0.80, 0.52), goldD),
+            d.vec3f(1.04, 1.01, 0.95),
+            dayD,
+          ),
+        );
+        const litRgb = std.mul(particle.color.xyz, dustLight);
+        return d.vec4f(std.mul(alpha, litRgb), alpha);
       })
       .pipe(noiseCache.inject())
       .pipe(light.inject()),
@@ -389,7 +471,11 @@ export async function createEstuaryScene(
     scene.add(skyBackdrop),
     scene.add(estuaryRender.waterDrawing),
   ];
-  const fxDrawn = [fxPass.add(seaMist.drawing), fxPass.add(spray.drawing)];
+  const fxDrawn = [
+    fxPass.add(seaMist.drawing),
+    fxPass.add(sandDust.drawing),
+    fxPass.add(spray.drawing),
+  ];
 
   // Precompile every pipeline before lifting the curtain (zero mid-play stalls)
   await pipelines.compile([
@@ -401,6 +487,7 @@ export async function createEstuaryScene(
     scene,
     fxPass,
     seaMist,
+    sandDust,
     spray,
     aa,
     glow,
@@ -716,6 +803,41 @@ export async function createEstuaryScene(
               life: 0.6,
             });
           }
+
+          // Sunlit dry-sand dust wake behind grounded wheels on dry/damp sand (zero emission underwater/parked/slipway)
+          if (
+            w.grounded &&
+            w.waterDepth < 0.02 &&
+            w.moisture <= 0.42 &&
+            !w.onSlipway &&
+            speed > 1.2
+          ) {
+            const dryness = 1.0 - w.moisture / 0.42;
+            const speedF = Math.min(1.0, (speed - 1.2) / 9.0);
+            const slipF = Math.min(1.0, Math.abs(w.slipRatio) * 1.4);
+            const dustIntensity =
+              (0.35 + speedF * 0.65) * (0.65 + slipF * 0.55) * (0.45 + dryness * 0.55);
+            const backX = -Math.sin(rover.yaw);
+            const backZ = -Math.cos(rover.yaw);
+            const sideSign = w.spec.localX < 0 ? -1 : 1;
+            const outX = Math.cos(rover.yaw) * sideSign;
+            const outZ = -Math.sin(rover.yaw) * sideSign;
+            sandDust.burst({
+              count: Math.max(1, Math.round(1 + dustIntensity * 2.2)),
+              position: [w.worldX + backX * 0.36, w.worldY - 0.34, w.worldZ + backZ * 0.36],
+              area: [0.24, 0.08, 0.24],
+              velocity: [
+                rover.vx * 0.18 + backX * (0.9 + speed * 0.22) + outX * (0.45 + speed * 0.08),
+                0.55 + dustIntensity * 0.95,
+                rover.vz * 0.18 + backZ * (0.9 + speed * 0.22) + outZ * (0.45 + speed * 0.08),
+              ],
+              scatter: 0.72,
+              color: [0.88, 0.81, 0.67, 0.11 + dustIntensity * 0.13],
+              size: 0.32 + dustIntensity * 0.28,
+              life: 0.85 + dustIntensity * 0.55,
+              variance: 0.35,
+            });
+          }
         }
       }
 
@@ -813,15 +935,18 @@ export async function createEstuaryScene(
         }
       }
 
-      // Update GPU sea-mist & splash/mud particles
+      // Update GPU sea-mist, dry-sand dust & splash/mud particles
       const pPass = frame.encoder.beginComputePass();
       seaMist.spawn(pPass);
+      sandDust.spawn(pPass);
       spray.spawn(pPass);
       for (let s = 0; s < steps; s++) {
         seaMist.step(pPass);
+        sandDust.step(pPass);
         spray.step(pPass);
       }
       seaMist.compact(pPass, simClock.ahead);
+      sandDust.compact(pPass, simClock.ahead);
       spray.compact(pPass, simClock.ahead);
       pPass.end();
 
@@ -849,6 +974,7 @@ export async function createEstuaryScene(
       screen.destroy();
       early.destroy();
       spray.destroy();
+      sandDust.destroy();
       seaMist.destroy();
       seabirds.destroy();
       shipwreck.destroy();

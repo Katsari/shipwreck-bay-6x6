@@ -104,17 +104,22 @@ export const coastalMistFactor = (
     perlin2d.sample(std.add(std.mul(0.058, xz), d.vec2f(-t2 * 1.4 + 6.1, t2 * 0.7 - 3.3))) * 0.5 + 0.5;
   const patch = std.smoothstep(0.18, 0.88, driftA * 0.64 + driftB * 0.36);
 
-  // Low marine mist layer hugging y = 0..5.0 m above the tide, keeping immediate rover foreground clear
+  // Low marine mist layer hugging y = 0..5.0 m above the tide; clear in daytime foreground/midground, richer at golden hour & night
+  const dayClear = std.smoothstep(0.18, 0.42, sunElev) * isDay;
   const lowBand = std.exp(-heightAboveSea * 0.34);
-  const nearClear = std.smoothstep(10.0, 48.0, dist);
+  const nearStart = std.mix(d.f32(10.0), d.f32(42.0), dayClear);
+  const nearEnd = std.mix(d.f32(48.0), d.f32(130.0), dayClear);
+  const nearClear = std.smoothstep(nearStart, nearEnd, dist);
   const midReach = 1.0 - std.smoothstep(220.0, 520.0, dist) * 0.15;
 
-  // Rich, unmistakable coastal sea-fret at ALL hours: ~0.58 at midday, ~0.72 at golden hour, ~0.62 at night
-  const baseDensity = 0.58 + lowSun * 0.16 + nightBoost * 0.08;
+  // Crisp clear daytime air (~0.15 low mist), richer coastal sea-fret at golden hour (~0.64) and night (~0.60)
+  const baseDensity = std.mix(d.f32(0.50), d.f32(0.15), dayClear) + lowSun * 0.18 + nightBoost * 0.10;
   const lowMist = baseDensity * lowBand * nearClear * midReach * (0.58 + patch * 0.56);
 
-  // Broad coastal marine air perspective melting the distant sea smoothly into the misty horizon
-  const airPerspective = std.smoothstep(65.0, 360.0, dist) * (0.76 + lowSun * 0.12);
+  // Broad coastal marine air perspective melting the distant sea smoothly into the misty horizon (zero hard seam)
+  const airStart = std.mix(d.f32(65.0), d.f32(115.0), dayClear);
+  const airStrength = std.mix(d.f32(0.76), d.f32(0.62), dayClear) + lowSun * 0.14;
+  const airPerspective = std.smoothstep(airStart, 390.0, dist) * airStrength;
 
   return std.saturate(lowMist + airPerspective * (1.0 - lowMist * 0.45));
 };

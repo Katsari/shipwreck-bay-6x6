@@ -45,7 +45,7 @@ async function boot() {
 
   const settings: SceneSettings = {
     tier: 'high',
-    sunHour: 7.5,
+    sunHour: 8.0,
     tideSpeed: 0.0045,
     mudSoftness: 1.0,
     waterDrag: 1.0,

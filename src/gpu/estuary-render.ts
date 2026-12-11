@@ -21,9 +21,9 @@ import type { SimDebugMode, WaterMudSim } from './water-mud-sim.ts';
 const GRID_QUADS = (SIM_RES - 1) * (SIM_RES - 1);
 const GRID_INDICES = GRID_QUADS * 6;
 
-// Grounded, realistic coastal linear albedos (warm natural sand -> damp taupe -> earthy brown mud, NEVER black rings!)
-const DRY_SAND = srgbToLinear(d.vec3f(0.76, 0.69, 0.55));
-const SAND_WARM = srgbToLinear(d.vec3f(0.81, 0.72, 0.54));
+// Grounded, realistic coastal linear albedos (sun-bleached coastal sand -> damp taupe -> earthy brown mud, NEVER black rings!)
+const DRY_SAND = srgbToLinear(d.vec3f(0.79, 0.73, 0.61));
+const SAND_WARM = srgbToLinear(d.vec3f(0.82, 0.75, 0.60));
 const SAND_SHELL = srgbToLinear(d.vec3f(0.87, 0.84, 0.76));
 const SAND_MINERAL = srgbToLinear(d.vec3f(0.32, 0.30, 0.27));
 const DAMP_SAND = srgbToLinear(d.vec3f(0.55, 0.48, 0.36));
@@ -143,6 +143,14 @@ export function createEstuaryRender(
     return stateRead.$[d.u32(cz) * SIM_RES + d.u32(cx)].x;
   };
 
+  const dispAt = (ix: number, iz: number) => {
+    'use gpu';
+    const cx = std.clamp(ix, 0, SIM_RES - 1);
+    const cz = std.clamp(iz, 0, SIM_RES - 1);
+    const idx = d.u32(cz) * SIM_RES + d.u32(cx);
+    return stateRead.$[idx].x - baseRead.$[idx];
+  };
+
   const surfAt = (ix: number, iz: number) => {
     'use gpu';
     const cx = std.clamp(ix, 0, SIM_RES - 1);
@@ -162,14 +170,14 @@ export function createEstuaryRender(
     const ph2 = xz.x * 6.4 + xz.y * 3.6 - warp * 0.65;
     const s1 = std.sin(ph1);
     const s2 = std.sin(ph2);
-    const w1 = std.sin(ph1 + 0.48 * s1) * 0.5 + 0.5;
-    const w2 = std.sin(ph2 + 0.42 * s2) * 0.5 + 0.5;
-    const crest = std.mix(d.f32(0.5), w1 * 0.72 + w2 * 0.28, amp);
+    const w1 = std.sin(ph1 + 0.58 * s1) * 0.5 + 0.5;
+    const w2 = std.sin(ph2 + 0.50 * s2) * 0.5 + 0.5;
+    const crest = std.mix(d.f32(0.5), w1 * 0.74 + w2 * 0.26, amp);
 
     // Analytical phase derivatives for razor-sharp, alias-free ripple normals
-    const dw1 = std.cos(ph1 + 0.48 * s1) * (1.0 + 0.48 * std.cos(ph1)) * 0.36;
-    const dw2 = std.cos(ph2 + 0.42 * s2) * (1.0 + 0.42 * std.cos(ph2)) * 0.14;
-    const scale = 0.044 * amp;
+    const dw1 = std.cos(ph1 + 0.58 * s1) * (1.0 + 0.58 * std.cos(ph1)) * 0.37;
+    const dw2 = std.cos(ph2 + 0.50 * s2) * (1.0 + 0.50 * std.cos(ph2)) * 0.14;
+    const scale = 0.115 * amp;
     const gx = (dw1 * 3.9 + dw2 * 6.4) * scale;
     const gz = (dw1 * 2.3 + dw2 * 3.6) * scale;
     return d.vec3f(crest, gx, gz);
@@ -194,7 +202,12 @@ export function createEstuaryRender(
 
       const dx = mudAt(ix + 1, iz) - mudAt(ix - 1, iz);
       const dz = mudAt(ix, iz + 1) - mudAt(ix, iz - 1);
-      const normal = std.normalize(d.vec3f(-dx, d.f32(2 * CELL_SIZE), -dz));
+      // Separate mud-displacement gradient (state.x - baseH) with clamped boost for crisp 3D-lit rut walls & berms
+      const dispDx = dispAt(ix + 1, iz) - dispAt(ix - 1, iz);
+      const dispDz = dispAt(ix, iz + 1) - dispAt(ix, iz - 1);
+      const rutBoostX = std.clamp(dispDx * 2.8, d.f32(-0.90), d.f32(0.90));
+      const rutBoostZ = std.clamp(dispDz * 2.8, d.f32(-0.90), d.f32(0.90));
+      const normal = std.normalize(d.vec3f(-(dx + rutBoostX), d.f32(2 * CELL_SIZE), -(dz + rutBoostZ)));
 
       return TerrainVertex({
         position: cameras.toClip(world),
@@ -409,13 +422,16 @@ export function createEstuaryRender(
       // Lighten dry crumbly sand pushed onto berm shoulders
       albedo = std.mix(albedo, SAND_WARM, berm * isSand * (1 - moisture * 0.7) * 0.34);
 
-      // Darken carved ruts with crisp chevron lug contrast on dry sand, grass, and wet mud
+      // Darken carved ruts with crisp chevron lug contrast + subtle dry-sand ripple trough micro-occlusion
       const lugMark = (std.sin(xz.x * 16.0 + xz.y * 16.0) * 0.5 + 0.5) * rut * detailFade;
       const rutDarken = std.mix(d.f32(0.28), d.f32(0.46), std.smoothstep(0.15, 0.55, moisture));
+      const drySandMask = isSand * (1.0 - moisture * 0.75) * (1.0 - inPuddle) * detailFade;
+      const rippleAO = (rCrest * 0.04 - inTrough * 0.11) * drySandMask;
       const grain =
         1 +
         nGrit * 0.14 +
-        (nFine - 0.5) * 0.09 -
+        (nFine - 0.5) * 0.09 +
+        rippleAO -
         rut * rutDarken -
         lugMark * 0.16 -
         inPuddle * 0.14 -
@@ -462,7 +478,8 @@ export function createEstuaryRender(
       albedo = std.mix(albedo, FOAM_COLOR, swashEdge * 0.55 * (1 - marshTop) * (1 - duneTurf));
 
       // Analytical fragment normal mapping (ripple gradient + chevron lugs + micro-grit, zero 3x finite-diff overhead!)
-      const ripScale = 1.0 - moisture * 0.40;
+      // Attenuated by uniform detailFade (zero distance moiré under TAA) and masked off turf/marsh/cliffs/puddles
+      const ripScale = (1.18 - moisture * 0.55) * detailFade * isSand * (1.0 - inPuddle * 0.85);
       let dHx = rip.y * ripScale;
       let dHz = rip.z * ripScale;
       // Analytical directional chevron lug normal inside carved ruts
