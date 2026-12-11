@@ -17,6 +17,7 @@ declare global {
       tideY: number;
       setCameraMode: (mode: CameraMode) => void;
       setSunHour: (hour: number) => void;
+      teleportRover: (x: number, z: number, yaw?: number) => void;
     };
   }
 }
@@ -127,6 +128,25 @@ async function boot() {
     setSunHour: (h) => {
       settings.sunHour = h;
       scene.applySun(h);
+    },
+    teleportRover: (x, z, yaw = 0) => {
+      const s = scene.field.sample(x, z, {
+        bedY: 0, waterY: 0, waterDepth: 0, moisture: 0, rutDepth: 0, flowX: 0, flowZ: 0, onSlipway: false, grassDensity: 0,
+      });
+      scene.rover.x = x;
+      scene.rover.y = s.bedY + 0.95;
+      scene.rover.z = z;
+      scene.rover.yaw = yaw;
+      scene.rover.vx = 0;
+      scene.rover.vy = 0;
+      scene.rover.vz = 0;
+      scene.view.goal.target[0] = x;
+      scene.view.goal.target[1] = scene.rover.y + 1.2;
+      scene.view.goal.target[2] = z;
+      scene.view.goal.yaw = yaw + Math.PI + 0.25;
+      scene.view.goal.pitch = 0.26;
+      scene.view.goal.distance = 8.5;
+      scene.view.jump();
     },
   };
 

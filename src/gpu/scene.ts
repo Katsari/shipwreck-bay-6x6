@@ -24,6 +24,7 @@ import { CpuEstuaryField, HALF_WORLD } from '../sim/estuary-field.ts';
 import { EstuaryGame, type GameMode } from '../sim/game.ts';
 import { AmphibiousRover, type VehicleInput } from '../sim/vehicle.ts';
 import { createEstuaryRender } from './estuary-render.ts';
+import { createCoastalFlora } from './grass-flora.ts';
 import { createCoastalProps } from './props.ts';
 import { createRoverVisual } from './rover.ts';
 import { createSeabirds } from './seabirds.ts';
@@ -248,6 +249,7 @@ export async function createEstuaryScene(
   const estuaryRender = createEstuaryRender(root, waterMudSim, sky, noiseCache);
   const roverVis = await createRoverVisual(root, pool);
   const props = createCoastalProps(root, pool, field.beacons, layout, timeUniform, noiseCache, waterMudSim, seed);
+  const flora = createCoastalFlora(root, waterMudSim, noiseCache);
   const shipwreck = createShipwreck(root, pool, layout.shipwreck, noiseCache);
   const seabirds = createSeabirds(root, pool, timeUniform);
 
@@ -379,7 +381,7 @@ export async function createEstuaryScene(
     scene.add(props.staticRenderer),
     scene.add(props.slipwayRenderer),
     scene.add(props.boulderRenderer),
-    scene.add(props.grassRenderer),
+    scene.add(flora.grassDrawing),
     scene.add(shipwreck.hullRenderer),
     scene.add(shipwreck.cabinRenderer),
     scene.add(shipwreck.partsRenderer),
@@ -795,6 +797,7 @@ export async function createEstuaryScene(
       seabirds.update(simTime, frame);
       props.updateBeacons(simTime, game.taggedBeacons, field.tideY);
       estuaryRender.update(simTime, field.tideY, settings.debugMode);
+      flora.update(simTime, field.tideY, rover.x, rover.y, rover.z, rover.yaw);
 
       // Rebake environment sky if sun hour moved
       if (skyNeedsBake && rebakeCadence.due(dt)) {
@@ -850,6 +853,7 @@ export async function createEstuaryScene(
       seabirds.destroy();
       shipwreck.destroy();
       roverVis.destroy();
+      flora.destroy();
       props.destroy();
       estuaryRender.destroy();
       waterMudSim.destroy();

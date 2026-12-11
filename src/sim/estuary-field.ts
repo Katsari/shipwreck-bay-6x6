@@ -417,9 +417,22 @@ export class CpuEstuaryField {
 
     let grassDensity = 0;
     if (!onSlip && waterDepth < 0.05) {
-      const duneGrass = smoothstep(0.75, 1.5, baseY) * smoothstep(22, 34, z);
-      const marshGrass = smoothstep(0.32, 0.56, baseY) * smoothstep(10, 20, x) * smoothstep(-28, -10, z);
-      grassDensity = Math.max(duneGrass, marshGrass);
+      let onTrack = false;
+      if (z >= SLIPWAY.zEnd - 2 && z <= 118) {
+        const tTrack = (z - SLIPWAY.zEnd) / 56;
+        const trackCenterX = SLIPWAY.x - tTrack * 18 + Math.sin(tTrack * 3.1) * 6;
+        if (Math.abs(x - trackCenterX) < 4.2) onTrack = true;
+      }
+      if (!onTrack) {
+        const duneGrass = smoothstep(0.58, 1.35, baseY) * smoothstep(18, 28, z);
+        const rightBankGrass =
+          smoothstep(0.34, 0.65, baseY) *
+          smoothstep(-12, -20, x) *
+          smoothstep(-30, -22, z) *
+          (1 - smoothstep(0, 6, z));
+        const marshGrass = smoothstep(0.28, 0.50, baseY) * smoothstep(9, 18, x) * smoothstep(-28, -10, z);
+        grassDensity = Math.max(duneGrass, rightBankGrass, marshGrass);
+      }
     }
 
     out.bedY = bedY;

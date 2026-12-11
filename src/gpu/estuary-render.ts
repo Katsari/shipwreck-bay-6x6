@@ -31,12 +31,12 @@ const WET_SAND = srgbToLinear(d.vec3f(0.38, 0.33, 0.24));
 const SUB_SAND = srgbToLinear(d.vec3f(0.42, 0.36, 0.26));
 const WET_MUD = srgbToLinear(d.vec3f(0.28, 0.24, 0.18));
 const PEAT_BANK = srgbToLinear(d.vec3f(0.18, 0.15, 0.11));
-const MARSH_TURF = srgbToLinear(d.vec3f(0.24, 0.30, 0.13));
-const MARSH_GOLD = srgbToLinear(d.vec3f(0.44, 0.42, 0.20));
-const PASTURE_GREEN = srgbToLinear(d.vec3f(0.22, 0.34, 0.14));
-const PASTURE_SUN = srgbToLinear(d.vec3f(0.46, 0.48, 0.21));
-const DUNE_STRAW = srgbToLinear(d.vec3f(0.62, 0.56, 0.32));
-const HEATHER_MOSS = srgbToLinear(d.vec3f(0.16, 0.22, 0.11));
+const MARSH_TURF = srgbToLinear(d.vec3f(0.18, 0.23, 0.10));
+const MARSH_GOLD = srgbToLinear(d.vec3f(0.38, 0.36, 0.17));
+const PASTURE_GREEN = srgbToLinear(d.vec3f(0.20, 0.26, 0.12));
+const PASTURE_SUN = srgbToLinear(d.vec3f(0.36, 0.38, 0.18));
+const DUNE_STRAW = srgbToLinear(d.vec3f(0.54, 0.49, 0.29));
+const HEATHER_MOSS = srgbToLinear(d.vec3f(0.14, 0.18, 0.09));
 const GORSE_BLOOM = srgbToLinear(d.vec3f(0.68, 0.54, 0.14));
 const HEDGEROW_DARK = srgbToLinear(d.vec3f(0.10, 0.16, 0.07));
 const CLIFF_ROCK = srgbToLinear(d.vec3f(0.32, 0.29, 0.25));
@@ -328,49 +328,65 @@ export function createEstuaryRender(
         std.smoothstep(0.04, 0.13, slope) *
         std.smoothstep(-0.08, 0.15, v.world.y) *
         (1 - std.smoothstep(0.75, 1.25, v.world.y));
-      const marshCol = std.mix(MARSH_TURF, MARSH_GOLD, std.saturate(nMacro * 0.55 + nMed * 0.35 + nFine * 0.18));
+      const marshFiber = 0.86 + nFine * 0.18 + nGrit * 0.10;
+      const marshCol = std.mul(
+        marshFiber,
+        std.mix(MARSH_TURF, MARSH_GOLD, std.saturate(nMacro * 0.52 + nMed * 0.34 + nFine * 0.18)),
+      );
       albedo = std.mix(albedo, PEAT_BANK, marshBank * 0.94);
-      albedo = std.mix(albedo, marshCol, marshTop * 0.96);
+      albedo = std.mix(albedo, marshCol, marshTop * 0.97);
 
-      // 3) Rolling marram dune turf & tall steep jumpable coastal dunes with rich organic variation + wind-swept contour lines
+      // 3) Rolling marram dune turf & tall steep jumpable coastal dunes with organic bare sand blowouts
       const rightBankTurf =
-        std.smoothstep(-12.0, -22.0, v.world.x) *
-        std.smoothstep(0.36, 0.72, v.world.y) *
+        std.smoothstep(-16.5, -23.0, v.world.x) *
+        std.smoothstep(0.42, 0.72, v.world.y) *
         (1 - moisture);
-      // Exposed wind-scoured golden sand blowouts on steep dune faces so jumpable slopes show real coastal sand!
-      const blowoutNoise = perlin2d.sample(std.add(std.mul(0.045, xz), d.vec2f(-4.3, 8.7))) * 0.5 + 0.5;
-      const sandBlowout =
-        std.smoothstep(0.14, 0.30, slope) *
-        std.smoothstep(0.38, 0.74, blowoutNoise) *
-        std.smoothstep(1.4, 3.2, v.world.y);
+      // Organic wind-scoured golden sand blowouts & natural bare pockets on dunes/slopes (matches volumetric grass!)
+      const blowoutNoise = perlin2d.sample(std.add(std.mul(0.044, xz), d.vec2f(-4.3, 8.7))) * 0.5 + 0.5;
+      const blowoutFine = perlin2d.sample(std.add(std.mul(0.105, xz), d.vec2f(9.1, -3.5))) * 0.5 + 0.5;
+      const bareField = blowoutNoise * 0.68 + blowoutFine * 0.32;
+      const sandBlowout = std.saturate(
+        std.max(
+          std.smoothstep(0.10, 0.24, slope) * std.smoothstep(0.56, 0.72, bareField),
+          std.smoothstep(0.68, 0.80, bareField) * std.smoothstep(1.2, 2.6, v.world.y),
+        ),
+      );
       const duneTurf =
         std.max(
-          std.smoothstep(0.95, 2.1, v.world.y) * (1 - moisture) * (1 - std.smoothstep(0.20, 0.42, slope)),
-          rightBankTurf * 0.72,
+          std.smoothstep(0.65, 1.45, v.world.y) * (1 - moisture) * (1 - std.smoothstep(0.36, 0.56, slope)),
+          rightBankTurf * 0.88,
         ) *
-        (1 - sandBlowout * 0.85);
+        (1 - sandBlowout * 0.94);
 
       const headlandHigh = std.smoothstep(2.4, 6.2, v.world.y);
       const pasturePatch = perlin2d.sample(std.add(std.mul(0.024, xz), d.vec2f(3.7, -5.2))) * 0.5 + 0.5;
       const scrubPatch = perlin2d.sample(std.add(std.mul(0.085, xz), d.vec2f(-9.1, 4.4))) * 0.5 + 0.5;
-      const gorseScrub = std.smoothstep(0.56, 0.80, scrubPatch * 0.65 + nMed * 0.35) * (0.35 + headlandHigh * 0.65);
-      const strawCrest = std.smoothstep(0.52, 0.86, pasturePatch * 0.5 + nMacro * 0.5) * std.smoothstep(2.0, 5.5, v.world.y);
-      const gorseFlower = std.smoothstep(0.76, 0.90, nMed * 0.6 + nFine * 0.4) * gorseScrub;
+      const gorseScrub = std.smoothstep(0.58, 0.82, scrubPatch * 0.65 + nMed * 0.35) * (0.30 + headlandHigh * 0.55);
+      const strawCrest = std.smoothstep(0.46, 0.82, pasturePatch * 0.5 + nMacro * 0.5) * std.smoothstep(1.5, 4.8, v.world.y);
+      const gorseFlower = std.smoothstep(0.78, 0.92, nMed * 0.6 + nFine * 0.4) * gorseScrub;
 
-      // Natural varied wind-swept grass contour bands (kept organic via domain warp & patchy strength)
+      // Natural varied wind-swept grass contour bands + fibrous turf micro-texture matching 3D grass roots
       const grassBandMask = std.smoothstep(0.25, 0.78, nMacro);
-      const grassContour = (rCrest - 0.5) * 0.24 * grassBandMask;
+      const grassContour = (rCrest - 0.5) * 0.20 * grassBandMask;
+      const turfFiber = (nFine - 0.5) * 0.22 + nGrit * 0.14;
 
-      let pastureCol = std.mix(PASTURE_GREEN, PASTURE_SUN, std.saturate(pasturePatch * 0.62 + nMacro * 0.38));
-      pastureCol = std.mix(pastureCol, DUNE_STRAW, strawCrest * 0.52);
-      pastureCol = std.mix(pastureCol, HEATHER_MOSS, std.smoothstep(0.45, 0.78, 1.0 - pasturePatch) * 0.48);
-      pastureCol = std.mix(pastureCol, HEDGEROW_DARK, gorseScrub * 0.58);
-      pastureCol = std.mix(pastureCol, GORSE_BLOOM, gorseFlower * 0.55);
-      pastureCol = std.mul(std.clamp(1.0 + grassContour + (nFine - 0.5) * 0.16, 0.68, 1.28), pastureCol);
-      albedo = std.mix(albedo, pastureCol, duneTurf * (0.76 + nMed * 0.22));
+      let pastureCol = std.mix(PASTURE_GREEN, PASTURE_SUN, std.saturate(pasturePatch * 0.58 + nMacro * 0.42));
+      pastureCol = std.mix(pastureCol, DUNE_STRAW, strawCrest * 0.50);
+      pastureCol = std.mix(pastureCol, HEATHER_MOSS, std.smoothstep(0.42, 0.76, 1.0 - pasturePatch) * 0.54);
+      pastureCol = std.mix(pastureCol, HEDGEROW_DARK, gorseScrub * 0.48);
+      pastureCol = std.mix(pastureCol, GORSE_BLOOM, gorseFlower * 0.42);
+      pastureCol = std.mul(std.clamp(0.90 + grassContour + turfFiber, 0.58, 1.22), pastureCol);
+      albedo = std.mix(albedo, pastureCol, duneTurf * (0.86 + nMed * 0.14));
 
-      // 4) Natural coastal rock outcrops on very steep dune/bank faces (fractured stone, no zebra stripes)
-      const cliffMask = std.smoothstep(0.24, 0.42, slope) * std.smoothstep(2.2, 4.5, v.world.y);
+      // Soft grounding contact-shadow darkening along the sand edge where foreground & dune grass roots hug the sand
+      const grassEdgeContact =
+        std.smoothstep(0.08, 0.45, duneTurf) *
+        (1.0 - std.smoothstep(0.55, 0.92, duneTurf)) *
+        (0.55 + nMed * 0.45);
+      albedo = std.mul(1.0 - grassEdgeContact * 0.28, albedo);
+
+      // 4) Natural coastal rock outcrops on sheer cliff faces only (keep rolling dunes richly vegetated)
+      const cliffMask = std.smoothstep(0.38, 0.58, slope) * std.smoothstep(3.2, 6.0, v.world.y);
       const rockFracture = 1.0 - std.abs(perlin2d.sample(d.vec2f(xz.x * 0.6, v.world.y * 0.45)));
       let cliffCol = std.mix(CLIFF_DARK, CLIFF_ROCK, nMed * 0.65 + nFine * 0.35);
       cliffCol = std.mix(cliffCol, CLIFF_OCHRE, nMacro * 0.42);

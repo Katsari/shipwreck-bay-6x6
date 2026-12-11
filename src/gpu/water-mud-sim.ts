@@ -161,6 +161,18 @@ export function createWaterMudSim(root: TgpuRoot, seed = 1337) {
           }
         }
 
+        // Stamp persistent grass flattening (st.w on dry land) + transfer live tire wetness (w.carry.x -> st.z)
+        if (!onSlip && dist < rad * 1.35) {
+          const wNorm = dist / (rad * 1.35);
+          const flatFalloff = 1.0 - wNorm * wNorm;
+          if (st.y < 0.015) {
+            st.w = std.max(st.w, flatFalloff);
+          }
+          if (w.carry.x > 0.04) {
+            st.z = std.max(st.z, w.carry.x * flatFalloff * 0.96);
+          }
+        }
+
         // Shallow-water bow wave displacement & suspended silt plume
         const waveForce = w.motion.y;
         if (st.y > 0.015 && waveForce > 0.001) {
@@ -285,22 +297,28 @@ export function createWaterMudSim(root: TgpuRoot, seed = 1337) {
     const vz = std.clamp((fFromT - fC.z + fC.w - fFromB) / (2 * avgDepth), -4.0, 4.0);
     velMut.$[idx] = d.vec2f(vx, vz);
 
-    // Semi-Lagrangian silt advection + gentle settling
+    // Semi-Lagrangian silt advection in water; on dry land st.w holds persistent flattened grass tracks (slow spring-back!)
     const srcX = std.clamp(d.f32(ix) - (vx * p.dt) / d.f32(CELL_SIZE), 0, d.f32(SIM_RES - 1));
     const srcZ = std.clamp(d.f32(iz) - (vz * p.dt) / d.f32(CELL_SIZE), 0, d.f32(SIM_RES - 1));
     const sIdx = d.u32(std.round(srcZ)) * SIM_RES + d.u32(std.round(srcX));
     const advSilt = stateARead.$[sIdx].w;
-    const settle = newWater > 0.02 ? d.f32(0.11) : d.f32(1.0);
-    const newSilt = std.max(d.f32(0), advSilt * (1 - settle * p.dt));
+    let newSilt = d.f32(0);
+    if (newWater > 0.02) {
+      newSilt = std.max(d.f32(0), advSilt * (1 - d.f32(0.11) * p.dt));
+    } else {
+      // Dry-land grass flattening persists and slowly springs back over ~45 seconds
+      newSilt = std.max(d.f32(0), st.w * (1 - d.f32(0.02) * p.dt));
+    }
 
-    // Moisture diffusion & capillary wicking from water into surrounding mud
+    // Moisture diffusion & capillary wicking from water/pushed waves into surrounding sand & grass
     const nMoist =
       (stateARead.$[iL].z + stateARead.$[iR].z + stateARead.$[iT].z + stateARead.$[iB].z) * 0.25;
     let newMoist = st.z;
-    if (newWater > 0.01) {
-      newMoist = std.min(d.f32(1), st.z + p.dt * 2.5);
+    if (newWater > 0.005) {
+      newMoist = std.min(d.f32(1), st.z + p.dt * 3.5);
     } else {
-      newMoist = std.clamp(std.mix(st.z, nMoist, p.dt * 0.35), 0.0, 1.0);
+      // Gentle drying on upland grass/sand while preserving wet tire tracks clearly
+      newMoist = std.clamp(std.mix(st.z, nMoist, p.dt * 0.18) - p.dt * 0.008, 0.0, 1.0);
     }
 
     // Gentle mud slump on very steep carved walls (angle of repose)
