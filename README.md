@@ -1,5 +1,7 @@
 # Shipwreck Bay 6x6
 
+A water and mud simulation with a 6x6 rover.
+
 **[Play Live Demo](https://shipwreck-bay-6x6.katsari.workers.dev)**
 
 ![Shipwreck Bay 6x6](media/shipwreck-bay-6x6-v3.jpg)
