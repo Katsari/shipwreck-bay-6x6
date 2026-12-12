@@ -11,7 +11,6 @@ Guidance for coding agents working in **Shipwreck Bay 6x6**.
   - `node_modules/@typegpu/kit/skills/typegpu-kit/SKILL.md`
 - **Read visual and design constraints before editing UI/art:**
   - `DESIGN.md` (HUD & UI design system)
-  - `docs/PHILOSOPHY.md` and `docs/DESIGN.md` (simulation & world target)
 
 ## Architecture & Layer Boundaries
 Imports must only flow downward:
@@ -33,11 +32,6 @@ npm run test:sim     # Pure simulation unit tests (Node)
 npm run typecheck    # TypeScript check (tsc --noEmit)
 npm run build        # Production Vite bundle -> dist/
 npm run test:start   # Headless WebGPU smoke test (must pass with 0 validation errors, 50-60 FPS)
-```
-
-On constrained machines (12 GB RAM), serialize heavy commands:
-```bash
-NODE_OPTIONS=--max-old-space-size=2048 flock /tmp/shipwreck-bay-heavy.lock nice -n 19 ionice -c3 <command>
 ```
 
 ## Deployment (Cloudflare Workers)

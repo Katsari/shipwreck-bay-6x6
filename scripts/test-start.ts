@@ -1,10 +1,17 @@
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { createRequire } from 'node:module';
 
-const require = createRequire(import.meta.url);
-const { chromium } = require('playwright');
+async function loadChromium() {
+  try {
+    const pw = await import('playwright');
+    return pw.chromium;
+  } catch {
+    console.error('Playwright is required to run test:start.');
+    console.error('Install it with: npm install -D playwright && npx playwright install chromium');
+    process.exit(1);
+  }
+}
 
 const DIST_DIR = path.resolve(import.meta.dirname, '../dist');
 const OUT_PNG = path.resolve(import.meta.dirname, '../renders/estuary-drive.png');
@@ -42,6 +49,7 @@ function startStaticServer(): Promise<{ server: http.Server; url: string }> {
 }
 
 async function main() {
+  const chromium = await loadChromium();
   const { server, url } = await startStaticServer();
   const errors: string[] = [];
 

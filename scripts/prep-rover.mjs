@@ -4,7 +4,12 @@ import { MeshoptEncoder } from 'meshoptimizer';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const INPUT = 'wildlife_protection_special_vehicle.glb';
+const INPUT = process.argv[2] ?? process.env.ROVER_INPUT_GLB;
+if (!INPUT) {
+  console.error('Usage: node scripts/prep-rover.mjs <path-to-source.glb>');
+  console.error('   or: ROVER_INPUT_GLB=<path-to-source.glb> npm run prep:rover');
+  process.exit(1);
+}
 const OUTPUT = path.resolve(import.meta.dirname, '../public/models/rover-6x6.glb');
 
 // Raw model units: ~4.57 wide x 9.62 long, front is -Z, wheel bottoms at y ~ -0.08.
