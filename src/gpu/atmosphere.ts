@@ -1,6 +1,12 @@
 import { srgbToLinear } from '@typegpu/color';
+import { cameras, shading } from '@typegpu/kit';
 import { perlin2d } from '@typegpu/noise';
 import { d, std } from 'typegpu';
+
+// Horizon sky radiance per time of day (matches DAY/GOLD/NIGHT_HORIZON in sky.ts)
+const HAZE_DAY = srgbToLinear(d.vec3f(0.76, 0.89, 0.97));
+const HAZE_GOLD = srgbToLinear(d.vec3f(0.95, 0.62, 0.36));
+const HAZE_NIGHT = srgbToLinear(d.vec3f(0.044, 0.078, 0.155));
 
 // Coastal sea-mist & atmospheric perspective palettes across every hour of the day
 export const MIST_DAY = srgbToLinear(d.vec3f(0.74, 0.85, 0.93));
@@ -116,10 +122,82 @@ export const coastalMistFactor = (
   const baseDensity = std.mix(d.f32(0.50), d.f32(0.15), dayClear) + lowSun * 0.18 + nightBoost * 0.10;
   const lowMist = baseDensity * lowBand * nearClear * midReach * (0.58 + patch * 0.56);
 
-  // Broad coastal marine air perspective melting the distant sea smoothly into the misty horizon (zero hard seam)
-  const airStart = std.mix(d.f32(65.0), d.f32(115.0), dayClear);
-  const airStrength = std.mix(d.f32(0.76), d.f32(0.62), dayClear) + lowSun * 0.14;
-  const airPerspective = std.smoothstep(airStart, 390.0, dist) * airStrength;
+  // Distance haze is no longer here: aerialAir applies it with physical extinction to every surface
+  return std.saturate(lowMist);
+};
 
-  return std.saturate(lowMist + airPerspective * (1.0 - lowMist * 0.45));
+// ---------------------------------------------------------------------------------------------
+// Physically based aerial perspective
+//
+// Beer-Lambert extinction through an exponential atmosphere with spectral Rayleigh coefficients
+// (Bucholtz 1995: 5.8, 13.5, 33.1 e-6 per m) and grey marine Mie aerosol. Blue light is lost
+// first, so distance turns blue-grey on its own. The light the air adds is the sky's own radiance
+// at the horizon in that direction, so a distant headland fades into exactly the sky behind it,
+// warm toward a low sun and dark at night. The scene is compressed (headlands sit ~0.5 km away
+// but read as several km), so the coefficients are scaled up by HAZE_SCALE.
+// ---------------------------------------------------------------------------------------------
+
+const HAZE_SCALE = 30.0;
+const BETA_RAYLEIGH = d.vec3f(5.8e-6 * HAZE_SCALE, 13.5e-6 * HAZE_SCALE, 33.1e-6 * HAZE_SCALE);
+const BETA_MIE = 2.6e-5 * HAZE_SCALE; // salty marine boundary-layer aerosol, grey
+const H_RAYLEIGH = 8000.0;
+const H_MIE = 600.0;
+
+/** Optical depth factor of an exponential layer of scale height h along a ray from y0 to y1 over length len. */
+const layerDepth = (y0: number, y1: number, len: number, h: number) => {
+  'use gpu';
+  const a = std.exp(-std.max(y0, d.f32(0)) / h);
+  const b = std.exp(-std.max(y1, d.f32(0)) / h);
+  const dy = y1 - y0;
+  // Analytic integral of exp(-y/h) along a straight ray; falls back to the midpoint value when level
+  const sloped = (h * (a - b)) / std.select(dy, d.f32(0.001), std.abs(dy) < 0.001);
+  return std.select(sloped, (a + b) * 0.5, std.abs(dy) < 0.05) * len;
+};
+
+/**
+ * Sky radiance near the horizon in direction `dir` (camera to point). Same palette and sun glow as
+ * the sky backdrop, without clouds, so haze matches the sky it fades into.
+ */
+export const horizonSkyRadiance = (dir: d.v3f) => {
+  'use gpu';
+  const s = shading.settings();
+  const sunDir = std.normalize(s.sunDirection);
+  const isDay = std.smoothstep(0.28, 0.55, s.sunIntensity);
+  const goldF = std.smoothstep(-0.02, 0.14, sunDir.y) * isDay;
+  const dayF = std.smoothstep(0.08, 0.36, sunDir.y) * isDay;
+  const horizonCol = std.mix(std.mix(HAZE_NIGHT, HAZE_GOLD, goldF), HAZE_DAY, dayF);
+  const sunAmt = std.saturate(std.dot(dir, sunDir));
+  const glowTint = std.mix(d.vec3f(0.42, 0.60, 0.92), s.sunColor, isDay);
+  // Mie forward lobe: hazier and warmer looking toward the sun, strongest when it is low
+  const lowSun = 1.0 - dayF * 0.62;
+  const glow = std.pow(sunAmt, 10.0) * 0.16 * isDay + std.pow(sunAmt, 2.5) * goldF * lowSun * 0.42;
+  return std.add(horizonCol, std.mul(glow, glowTint));
+};
+
+/** What the air between the eye and `position` does to its light: c * through + added. */
+export const aerialAir = (position: d.v3f) => {
+  'use gpu';
+  const eye = cameras.current.$.position;
+  const ray = std.sub(position, eye);
+  const len = std.length(ray);
+  const dir = std.div(ray, std.max(len, 0.001));
+  const dR = layerDepth(eye.y, position.y, len, H_RAYLEIGH);
+  const dM = layerDepth(eye.y, position.y, len, H_MIE);
+  const tau = std.add(std.mul(dR, BETA_RAYLEIGH), d.vec3f(dM * BETA_MIE));
+  const through = std.exp(std.mul(-1.0, tau));
+  const added = std.mul(horizonSkyRadiance(dir), std.sub(d.vec3f(1.0), through));
+  return shading.Air({ added, through });
+};
+
+/** Applies aerial perspective to an already lit colour (for shaders that light themselves). */
+export const applyAerial = (lit: d.v3f, position: d.v3f) => {
+  'use gpu';
+  const air = aerialAir(position);
+  return std.add(std.mul(lit, air.through), air.added);
+};
+
+/** Fog hook for the lighting, so every surface shaded by shading.shade gets the same haze. */
+export const aerialFog = (point: shading.Point) => {
+  'use gpu';
+  return aerialAir(point.position);
 };

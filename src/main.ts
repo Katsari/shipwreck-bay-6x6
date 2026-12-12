@@ -18,6 +18,8 @@ declare global {
       setCameraMode: (mode: CameraMode) => void;
       setSunHour: (hour: number) => void;
       teleportRover: (x: number, z: number, yaw?: number) => void;
+      readGrassCounts?: () => Promise<{ near: number; mid: number }>;
+      patchSettings?: (patch: Partial<SceneSettings>) => void;
     };
   }
 }
@@ -55,6 +57,7 @@ async function boot() {
     occlusion: true,
     taa: true,
     bloom: true,
+    grassBlades: true,
   };
 
   const scene = await createEstuaryScene(
@@ -126,6 +129,11 @@ async function boot() {
     roverPos: [scene.rover.x, scene.rover.y, scene.rover.z],
     tideY: scene.field.tideY,
     setCameraMode: (m) => scene.setCameraMode(m),
+    readGrassCounts: () => scene.readGrassCounts(),
+    patchSettings: (patch) => {
+      Object.assign(settings, patch);
+      scene.applySettings();
+    },
     setSunHour: (h) => {
       settings.sunHour = h;
       scene.applySun(h);

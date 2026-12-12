@@ -24,16 +24,22 @@ import { CpuEstuaryField, HALF_WORLD } from '../sim/estuary-field.ts';
 import { EstuaryGame, type GameMode } from '../sim/game.ts';
 import { AmphibiousRover, type VehicleInput } from '../sim/vehicle.ts';
 import { createEstuaryRender } from './estuary-render.ts';
+import { createGrassBlades } from './grass-blades.ts';
 import { createCoastalFlora } from './grass-flora.ts';
 import { createCoastalProps } from './props.ts';
+import { createCoastalShrubs } from './coastal-shrubs.ts';
 import { createRoverVisual } from './rover.ts';
 import { createSeabirds } from './seabirds.ts';
 import { createShipwreck } from './shipwreck.ts';
-import { MIST_DAY, MIST_GOLD, MIST_NIGHT } from './atmosphere.ts';
+import { aerialFog, MIST_DAY, MIST_GOLD, MIST_NIGHT } from './atmosphere.ts';
 import { coastalSky, createCoastalSkyBackdrop } from './sky.ts';
 import { createWaterMudSim, type SimDebugMode } from './water-mud-sim.ts';
 
 export type QualityTier = 'high' | 'ultra';
+
+const CAMERA_FOV = 0.9;
+// World metres one pixel spans at 1 m distance, times the screen height in pixels
+const BLADE_PIXEL_SPAN = 2 * Math.tan(CAMERA_FOV / 2);
 export type CameraMode = 'chase' | 'wheel' | 'scout';
 
 export interface SceneSettings {
@@ -48,6 +54,7 @@ export interface SceneSettings {
   occlusion: boolean;
   taa: boolean;
   bloom: boolean;
+  grassBlades: boolean;
 }
 
 const coastalGrade = (color: d.v3f, _uv: d.v2f) => {
@@ -93,7 +100,7 @@ export async function createEstuaryScene(
     distance: 11.2,
     yaw: rover.yaw + Math.PI + 0.36,
     pitch: 0.22,
-    fov: 0.90,
+    fov: CAMERA_FOV,
     near: 0.25,
     far: 1800,
     pitchRange: [0.06, 1.32],
@@ -141,7 +148,7 @@ export async function createEstuaryScene(
   };
 
   const light = lighting.create(root, {
-    shading: { ambient: tgpu.fn(ambientLight).pipe(sky.inject()) },
+    shading: { ambient: tgpu.fn(ambientLight).pipe(sky.inject()), fog: aerialFog },
     shadow: {
       eye: view,
       cascades: 3,
@@ -269,6 +276,8 @@ export async function createEstuaryScene(
   const roverVis = await createRoverVisual(root, pool);
   const props = createCoastalProps(root, pool, field.beacons, layout, timeUniform, noiseCache, waterMudSim, seed);
   const flora = createCoastalFlora(root, waterMudSim, noiseCache, seed);
+  const blades = createGrassBlades(root, flora, noiseCache, view, light, settings.tier);
+  const shrubs = createCoastalShrubs(root, noiseCache, light, seed);
   const shipwreck = createShipwreck(root, pool, layout.shipwreck, noiseCache);
   const seabirds = createSeabirds(root, pool, timeUniform);
 
@@ -441,6 +450,7 @@ export async function createEstuaryScene(
     prepass.add(shipwreck.hullRenderer),
     prepass.add(shipwreck.cabinRenderer),
     prepass.add(shipwreck.partsRenderer),
+    prepass.add(shrubs.drawing),
   ];
   const shadowCasters = [
     light.shadow.add(roverVis.renderer),
@@ -450,6 +460,7 @@ export async function createEstuaryScene(
     light.shadow.add(shipwreck.hullRenderer),
     light.shadow.add(shipwreck.cabinRenderer),
     light.shadow.add(shipwreck.partsRenderer),
+    light.shadow.add(shrubs.drawing),
   ];
   const skyBackdrop = environment.background(
     tgpu.fn(createCoastalSkyBackdrop(timeUniform)).pipe(sky.inject()).pipe(light.inject()).pipe(noiseCache.inject()),
@@ -465,6 +476,9 @@ export async function createEstuaryScene(
     scene.add(props.boulderRenderer),
     scene.add(flora.grassDrawing),
     scene.add(flora.tuftDrawing),
+    scene.add(blades.nearDrawing),
+    scene.add(blades.midDrawing),
+    scene.add(shrubs.drawing),
     scene.add(shipwreck.hullRenderer),
     scene.add(shipwreck.cabinRenderer),
     scene.add(shipwreck.partsRenderer),
@@ -482,6 +496,7 @@ export async function createEstuaryScene(
   await pipelines.compile([
     sky,
     waterMudSim,
+    blades,
     prepass,
     occlusion,
     light,
@@ -555,10 +570,13 @@ export async function createEstuaryScene(
     rover.mudSoftness = settings.mudSoftness;
     rover.waterDragScale = settings.waterDrag;
     game.mode = settings.gameMode;
+    flora.setBladeMix(settings.grassBlades);
+    blades.setTier(settings.tier);
   };
   applySettings();
 
   const rebakeCadence = clock.cadence({ hz: 10 });
+  const eyeScratch: [number, number, number] = [0, 0, 0];
   const driftSampleScratch = {
     bedY: 0,
     waterY: 0,
@@ -578,6 +596,7 @@ export async function createEstuaryScene(
     view,
     applySun,
     applySettings,
+    readGrassCounts: () => blades.readCounts(),
 
     setCameraMode(mode: CameraMode) {
       cameraMode = mode;
@@ -935,6 +954,19 @@ export async function createEstuaryScene(
       props.updateBeacons(simTime, game.taggedBeacons, field.tideY);
       estuaryRender.update(simTime, field.tideY, settings.debugMode);
       flora.update(simTime, field.tideY, rover.x, rover.y, rover.z, rover.yaw);
+      shrubs.update(simTime, field.tideY, rover.x, rover.y, rover.z, rover.yaw);
+      const camPos = cameras.eyeOf(view.pose, eyeScratch);
+      blades.update(
+        camPos[0],
+        camPos[2],
+        simTime,
+        field.tideY,
+        BLADE_PIXEL_SPAN / Math.max(1, surface.height),
+        rover.x,
+        rover.y,
+        rover.z,
+        rover.yaw,
+      );
 
       // Rebake environment sky if sun hour moved
       if (skyNeedsBake && rebakeCadence.due(dt)) {
@@ -949,6 +981,9 @@ export async function createEstuaryScene(
           waterMudSim.step(frame.encoder, simClock.step, field.tideY, settings.mudSoftness, simTime);
         }
       }
+
+      // Scatter, cull and append this frame's grass blades for the indirect draws
+      blades.record(frame.encoder, settings.grassBlades);
 
       // Update GPU sea-mist, dry-sand dust & splash/mud particles
       const pPass = frame.encoder.beginComputePass();
@@ -994,6 +1029,8 @@ export async function createEstuaryScene(
       seabirds.destroy();
       shipwreck.destroy();
       roverVis.destroy();
+      blades.destroy();
+      shrubs.destroy();
       flora.destroy();
       props.destroy();
       estuaryRender.destroy();

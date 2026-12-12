@@ -259,8 +259,8 @@ export function createCoastalHeadlands(
         std.exp(-std.max(d.f32(0), p.y) * 0.13) *
         (0.36 + lowSun * 0.18) *
         (0.55 + mistDrift * 0.55);
-      const distFade = std.smoothstep(210.0, 740.0, dist) * 0.46;
-      col = std.mix(col, airTint, std.saturate(distFade + baseMist * (1.0 - distFade * 0.4)));
+      // Distance haze comes from the lighting's physically based fog hook; only cliff-base mist stays here
+      col = std.mix(col, airTint, std.saturate(baseMist));
 
       return materials.glossy(col, d.f32(0.96));
     },

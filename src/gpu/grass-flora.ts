@@ -12,6 +12,7 @@ import {
   WORLD_SIZE,
 } from '../sim/estuary-field.ts';
 import {
+  applyAerial,
   applyCloudShadow,
   cloudShadowAt,
   coastalMistColor,
@@ -40,23 +41,23 @@ const VERTS_PER_TUFT = BLADES_PER_TUFT * VERTS_PER_BLADE;
 const MAX_TUFTS = 2400;
 
 // Reference-matched coastal bay-grass palette (linear RGB: olive-khaki, sea-sage, dried thatch & russet tips)
-const GRASS_ROOT = srgbToLinear(d.vec3f(0.10, 0.12, 0.06));
+export const GRASS_ROOT = srgbToLinear(d.vec3f(0.10, 0.12, 0.06));
 const GRASS_EDGE_WARM = srgbToLinear(d.vec3f(0.48, 0.44, 0.29)); // soft sunlit straw/sand blend at edges
-const THATCH_STRAW = srgbToLinear(d.vec3f(0.42, 0.36, 0.21)); // dried coastal thatch in lower dune clumps
-const MARRAM_OLIVE = srgbToLinear(d.vec3f(0.24, 0.30, 0.15));
-const MARRAM_SAGE = srgbToLinear(d.vec3f(0.22, 0.29, 0.17));
-const MARRAM_STRAW = srgbToLinear(d.vec3f(0.58, 0.52, 0.31));
-const MARRAM_TIP_SUN = srgbToLinear(d.vec3f(0.76, 0.69, 0.44));
-const SEED_RUSSET = srgbToLinear(d.vec3f(0.66, 0.52, 0.27)); // warm russet/wheat seed-head crowns
-const MARSH_OLIVE = srgbToLinear(d.vec3f(0.25, 0.32, 0.14));
-const MARSH_GOLD = srgbToLinear(d.vec3f(0.56, 0.49, 0.23));
-const GRASS_SSS_OLIVE = srgbToLinear(d.vec3f(0.54, 0.60, 0.22));
-const GRASS_SSS_STRAW = srgbToLinear(d.vec3f(0.86, 0.75, 0.42));
+export const THATCH_STRAW = srgbToLinear(d.vec3f(0.42, 0.36, 0.21)); // dried coastal thatch in lower dune clumps
+export const MARRAM_OLIVE = srgbToLinear(d.vec3f(0.24, 0.30, 0.15));
+export const MARRAM_SAGE = srgbToLinear(d.vec3f(0.22, 0.29, 0.17));
+export const MARRAM_STRAW = srgbToLinear(d.vec3f(0.58, 0.52, 0.31));
+export const MARRAM_TIP_SUN = srgbToLinear(d.vec3f(0.76, 0.69, 0.44));
+export const SEED_RUSSET = srgbToLinear(d.vec3f(0.66, 0.52, 0.27)); // warm russet/wheat seed-head crowns
+export const MARSH_OLIVE = srgbToLinear(d.vec3f(0.25, 0.32, 0.14));
+export const MARSH_GOLD = srgbToLinear(d.vec3f(0.56, 0.49, 0.23));
+export const GRASS_SSS_OLIVE = srgbToLinear(d.vec3f(0.54, 0.60, 0.22));
+export const GRASS_SSS_STRAW = srgbToLinear(d.vec3f(0.86, 0.75, 0.42));
 
 const GrassParams = d.struct({
   time: d.f32,
   tideY: d.f32,
-  pad0: d.f32,
+  bladeMix: d.f32, // 1 when GPU blades draw the near field, 0 when they are off
   pad1: d.f32,
   roverPosYaw: d.vec4f, // x, y, z, yaw
 });
@@ -66,7 +67,7 @@ const ShellVertex = d.struct({
   world: d.vec3f,
   normal: d.vec3f,
   shellData: d.vec4f, // x = shellH (0..1), y = maxH, z = biome (0=marram, 1=marsh), w = clumpDome (0..1)
-  roverBend: d.vec3f, // xy = layDir * liveFlat, z = liveFlat (0..1)
+  roverBend: d.vec4f, // xy = layDir * liveFlat, z = liveFlat (0..1), w = shell presence (blades take over near the camera)
   atmo: d.vec4f,      // x = cloudShad, y = mistAmt, z = nPatch, w = windWave
 });
 
@@ -176,7 +177,7 @@ export function createCoastalFlora(
   const params = root.createUniform(GrassParams, {
     time: 0,
     tideY: 0.05,
-    pad0: 0,
+    bladeMix: 0,
     pad1: 0,
     roverPosYaw: d.vec4f(2, 0, -18, 0),
   });
@@ -483,6 +484,12 @@ export function createCoastalFlora(
       const swayX = (0.16 + gust) * maxH * shellH * shellH * windScale;
       const swayZ = (0.06 + gust * 0.38) * maxH * shellH * shellH * windScale;
 
+      // Shells are the far-field LOD only: near the camera the GPU blades are the grass,
+      // so shells dither out over the band where the blades thin away (30-46 m)
+      const camPos = cameras.current.$.position;
+      const camDist = std.length(std.sub(camPos, d.vec3f(wx, bedY, wz)));
+      const shellPresence = std.mix(d.f32(1.0), std.smoothstep(30.0, 46.0, camDist), p.bladeMix);
+
       const extrudeDir = std.normalize(std.mix(d.vec3f(0, 1, 0), terrainNrm, d.f32(0.50)));
       const lift = shellH * maxH;
       const world = d.vec3f(
@@ -506,7 +513,7 @@ export function createCoastalFlora(
         world,
         normal: terrainNrm,
         shellData: d.vec4f(shellH, maxH, biome, clumpDome),
-        roverBend: d.vec3f(pushDir.x * liveFlat, pushDir.y * liveFlat, liveFlat),
+        roverBend: d.vec4f(pushDir.x * liveFlat, pushDir.y * liveFlat, liveFlat, shellPresence),
         atmo: d.vec4f(cloudShad, mistAmt, nPatch, windWave),
       });
     },
@@ -519,6 +526,14 @@ export function createCoastalFlora(
 
       if (maxH < 0.025) {
         return true;
+      }
+
+      // Screen-stable dither crossfade with the GPU blades (fully gone inside ~30 m)
+      if (v.roverBend.w < 0.999) {
+        const dither = hash23(std.floor(std.mul(37.0, v.world.xz))).x;
+        if (dither >= v.roverBend.w) {
+          return true;
+        }
       }
 
       // Per-pixel high-res (~0.8 m) tire flattening & organic sand-edge breakup!
@@ -701,6 +716,7 @@ export function createCoastalFlora(
       lit = applyCloudShadow(lit, cloudShad, sunElev, isDay);
       const mistCol = coastalMistColor(sunDir, sunSet.sunColor, sunInt, viewDir);
       lit = std.mix(lit, mistCol, mistAmt);
+      lit = applyAerial(lit, v.world);
       return Seen({ color: d.vec4f(lit, 1) });
     },
     color: passes.shaded,
@@ -873,6 +889,7 @@ export function createCoastalFlora(
       lit = applyCloudShadow(lit, cloudShad, sunElev, isDay);
       const mistCol = coastalMistColor(sunDir, sunSet.sunColor, sunInt, viewDir);
       lit = std.mix(lit, mistCol, mistAmt);
+      lit = applyAerial(lit, v.world);
       return Seen({ color: d.vec4f(lit, 1) });
     },
     color: passes.shaded,
@@ -884,14 +901,34 @@ export function createCoastalFlora(
     },
   };
 
+  let bladeMix = 0;
+  const roverScratch = d.vec4f();
+
   return {
     grassDrawing,
     tuftDrawing,
+    /** Shared vegetation field, also read by the GPU blade generator so both agree on where grass grows. */
+    field: {
+      hash23,
+      sampleSimState,
+      sampleBaseBed,
+      sampleLiveNormal,
+      evalVegMask,
+      evalTussock,
+    },
+    setBladeMix(enabled: boolean) {
+      bladeMix = enabled ? 1 : 0;
+    },
     update(time: number, tideY: number, roverX: number, roverY: number, roverZ: number, roverYaw: number) {
+      roverScratch.x = roverX;
+      roverScratch.y = roverY;
+      roverScratch.z = roverZ;
+      roverScratch.w = roverYaw;
       params.patch({
         time,
         tideY,
-        roverPosYaw: d.vec4f(roverX, roverY, roverZ, roverYaw),
+        bladeMix,
+        roverPosYaw: roverScratch,
       });
     },
     destroy() {
@@ -900,3 +937,5 @@ export function createCoastalFlora(
     },
   };
 }
+
+export type CoastalFlora = ReturnType<typeof createCoastalFlora>;

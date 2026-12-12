@@ -94,6 +94,12 @@ export function createLabPane(
   lookFolder
     .addBinding(settings, 'bloom', { label: 'Bloom' })
     .on('change', () => callbacks.onSettingsChange());
+  lookFolder
+    .addBinding(settings, 'grassBlades', { label: 'GPU Grass' })
+    .on('change', () => callbacks.onSettingsChange());
+  lookFolder
+    .addBinding(settings, 'tier', { label: 'Quality', options: { High: 'high', Ultra: 'ultra' } })
+    .on('change', () => callbacks.onSettingsChange());
 
   const audioFolder = pane.addFolder({ title: 'Procedural Audio' });
   audioFolder.addBinding(audio, 'volume', { label: 'Volume', min: 0, max: 1, step: 0.05 });

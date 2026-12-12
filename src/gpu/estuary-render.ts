@@ -7,10 +7,11 @@ import {
   shading,
   type Environment,
 } from '@typegpu/kit';
-import { perlin2d } from '@typegpu/noise';
-import { d, std, type TgpuRoot } from 'typegpu';
+import { perlin2d, randf } from '@typegpu/noise';
+import { d, std, tgpu, type TgpuRoot } from 'typegpu';
 import { CELL_SIZE, HALF_WORLD, SIM_RES, SLIPWAY, WORLD_SIZE } from '../sim/estuary-field.ts';
 import {
+  applyAerial,
   applyCloudShadow,
   cloudShadowAt,
   coastalMistColor,
@@ -32,7 +33,8 @@ const SUB_SAND = srgbToLinear(d.vec3f(0.42, 0.36, 0.26));
 const WET_MUD = srgbToLinear(d.vec3f(0.28, 0.24, 0.18));
 const PEAT_BANK = srgbToLinear(d.vec3f(0.18, 0.15, 0.11));
 const MARSH_TURF = srgbToLinear(d.vec3f(0.18, 0.23, 0.10));
-const MARSH_GOLD = srgbToLinear(d.vec3f(0.38, 0.36, 0.17));
+const MARSH_SILT = srgbToLinear(d.vec3f(0.60, 0.54, 0.41));
+const SAND_LITTER = srgbToLinear(d.vec3f(0.66, 0.59, 0.44));
 const PASTURE_GREEN = srgbToLinear(d.vec3f(0.20, 0.26, 0.12));
 const PASTURE_SUN = srgbToLinear(d.vec3f(0.36, 0.38, 0.18));
 const DUNE_STRAW = srgbToLinear(d.vec3f(0.54, 0.49, 0.29));
@@ -64,6 +66,7 @@ const TerrainVertex = d.struct({
   normal: d.vec3f,
   sim: d.vec4f, // mudDisp, waterDepth, moisture, silt
   vel: d.vec2f,
+  curv: d.f32, // baked curvature: > 0 hollows, gullies & bank undercuts, < 0 crests & ridges
 });
 
 const WaterVertex = d.struct({
@@ -135,6 +138,42 @@ export function createEstuaryRender(
   const stateRead = sim.stateRead;
   const baseRead = sim.baseRead;
   const velRead = sim.velRead;
+
+  // Multi-scale curvature baked once from the bathymetry (mean ring height minus centre at 1, 3 and
+  // 7 cells). Small radii catch bank undercuts and rills, the large one gullies and dune hollows.
+  const curvBuf = root.createBuffer(d.arrayOf(d.f32, SIM_RES * SIM_RES)).$usage('storage');
+  const curvMut = curvBuf.as('mutable');
+  const curvRead = curvBuf.as('readonly');
+  const baseAt = (ix: number, iz: number) => {
+    'use gpu';
+    const cx = std.clamp(ix, 0, SIM_RES - 1);
+    const cz = std.clamp(iz, 0, SIM_RES - 1);
+    return baseRead.$[d.u32(cz) * SIM_RES + d.u32(cx)];
+  };
+  const ringCurv = (ix: number, iz: number, r: number, h0: number) => {
+    'use gpu';
+    const ring =
+      baseAt(ix + r, iz) + baseAt(ix - r, iz) + baseAt(ix, iz + r) + baseAt(ix, iz - r) +
+      (baseAt(ix + r, iz + r) + baseAt(ix - r, iz - r) + baseAt(ix + r, iz - r) + baseAt(ix - r, iz + r)) * 0.7071;
+    return (ring / 6.8284 - h0) / (d.f32(r) * d.f32(CELL_SIZE));
+  };
+  const bakeCurvature = tgpu.computeFn({
+    workgroupSize: [8, 8],
+    in: { gid: d.builtin.globalInvocationId },
+  })(({ gid }) => {
+    'use gpu';
+    if (gid.x >= SIM_RES || gid.y >= SIM_RES) {
+      return;
+    }
+    const ix = d.i32(gid.x);
+    const iz = d.i32(gid.y);
+    const h0 = baseAt(ix, iz);
+    const c = ringCurv(ix, iz, 1, h0) * 0.45 + ringCurv(ix, iz, 3, h0) * 0.35 + ringCurv(ix, iz, 7, h0) * 0.20;
+    curvMut.$[gid.y * SIM_RES + gid.x] = c;
+  });
+  const curvPipeline = root.createComputePipeline({ compute: bakeCurvature });
+  // Runs once at setup, after the sim has uploaded the bathymetry
+  curvPipeline.dispatchWorkgroups(Math.ceil(SIM_RES / 8), Math.ceil(SIM_RES / 8));
 
   const mudAt = (ix: number, iz: number) => {
     'use gpu';
@@ -215,6 +254,7 @@ export function createEstuaryRender(
         normal,
         sim: d.vec4f(st.x - baseH, st.y, st.z, st.w),
         vel: d.vec2f(v),
+        curv: curvRead.$[vertexIndex],
       });
     },
     pixelOf: (v) => {
@@ -353,9 +393,10 @@ export function createEstuaryRender(
         std.smoothstep(-0.08, 0.15, v.world.y) *
         (1 - std.smoothstep(0.75, 1.25, v.world.y));
       const marshFiber = 0.86 + nFine * 0.18 + nGrit * 0.10;
+      // Ground between saltmarsh stems is pale sandy silt with a hint of olive litter, so it reads as sand
       const marshCol = std.mul(
         marshFiber,
-        std.mix(MARSH_TURF, MARSH_GOLD, std.saturate(nMacro * 0.52 + nMed * 0.34 + nFine * 0.18)),
+        std.mix(MARSH_SILT, MARSH_TURF, std.saturate(0.10 + nMacro * 0.14 + nFine * 0.08)),
       );
       albedo = std.mix(albedo, PEAT_BANK, marshBank * 0.94);
       albedo = std.mix(albedo, marshCol, marshTop * 0.97);
@@ -422,7 +463,12 @@ export function createEstuaryRender(
       pastureCol = std.mix(pastureCol, HEDGEROW_DARK, gorseScrub * 0.48);
       pastureCol = std.mix(pastureCol, GORSE_BLOOM, gorseFlower * 0.42);
       pastureCol = std.mul(std.clamp(0.90 + grassContour + turfFiber, 0.58, 1.22), pastureCol);
-      albedo = std.mix(albedo, pastureCol, duneTurf * (0.86 + nMed * 0.14));
+      // Between marram blades the ground is sand strewn with dry straw litter; only the high
+      // headland plateaus carry short green pasture turf underneath
+      let litterCol = std.mix(SAND_LITTER, DUNE_STRAW, std.smoothstep(0.35, 0.85, nMed * 0.6 + nFine * 0.4) * 0.55);
+      litterCol = std.mul(std.clamp(0.92 + turfFiber, 0.70, 1.15), litterCol);
+      const underGrass = std.mix(litterCol, pastureCol, std.smoothstep(4.5, 9.0, v.world.y) * 0.75);
+      albedo = std.mix(albedo, underGrass, duneTurf * (0.86 + nMed * 0.14));
 
       // Soft grounding contact-shadow darkening along the sand edge where foreground & dune grass roots hug the sand
       const grassEdgeContact =
@@ -476,6 +522,14 @@ export function createEstuaryRender(
         meniscus * 0.07 +
         berm * 0.09;
       albedo = std.mul(std.clamp(grain, 0.36, 1.22), albedo);
+
+      // Baked curvature: hollows, gullies and undercut banks collect shade, damp and darker silt;
+      // wind-scoured crests and ridges dry out pale
+      const cavity = std.smoothstep(0.004, 0.05, v.curv);
+      const ridge = std.smoothstep(0.004, 0.05, -v.curv);
+      const undercut = cavity * std.max(marshBank, std.smoothstep(0.12, 0.35, slope));
+      albedo = std.mul(1.0 - cavity * 0.26 - undercut * 0.30 + ridge * 0.07 * isSand, albedo);
+      albedo = std.mix(albedo, PEAT_BANK, undercut * 0.45);
 
       const cloudShadT = cloudShadowAt(xz, params.$.time);
 
@@ -577,6 +631,18 @@ export function createEstuaryRender(
       const sparkB = perlin2d.sample(std.add(std.mul(84.0, xz), d.vec2f(11.3, -7.9))) * 0.5 + 0.5;
       const quartzSpark = std.pow(std.smoothstep(0.66, 0.94, sparkA * sparkB * 1.55), 3.0) * specCone * sandGlintMask;
       lit = std.add(lit, std.mul(quartzSpark * 1.65, sunSettingsT.sunColor));
+
+      // Close-range (< 15 m) individual quartz grain glints: each ~1 cm grain cell has its own random
+      // facet, and only the few whose facet mirrors the sun into the eye flash
+      const nearGlint = (1.0 - std.smoothstep(9.0, 15.0, dist)) * sandGlintMask * (1.0 - moisture * 0.6);
+      if (nearGlint > 0.01) {
+        const grainCell = std.floor(std.mul(95.0, xz));
+        randf.seed2(std.mul(0.0137, grainCell));
+        const isQuartz = std.step(0.93, randf.sample());
+        const facet = std.normalize(d.vec3f(randf.sample() - 0.5, 1.1, randf.sample() - 0.5));
+        const facetSpec = std.pow(std.saturate(std.dot(facet, halfSand)), 380.0);
+        lit = std.add(lit, std.mul(isQuartz * facetSpec * nearGlint * 5.0, sunSettingsT.sunColor));
+      }
 
       lit = applyCloudShadow(lit, cloudShadT, sunElev, isDayOrSunset);
       const mistColT = coastalMistColor(sunDirT, sunSettingsT.sunColor, sunIntH, viewDir);
@@ -720,6 +786,7 @@ export function createEstuaryRender(
       const mistColW = coastalMistColor(sunDir, sunSettings.sunColor, sunIntW, viewVec);
       const mistAmtW = coastalMistFactor(v.world, p.tideY, dist, p.time, sunElev, isDayW);
       color = std.mix(color, mistColW, mistAmtW);
+      color = applyAerial(color, v.world);
 
       // Crystal-clear shallow transparency that smoothly reaches opaque 1.0 in deep open sea (zero seam at ±140 m!)
       const edgeFeather = std.smoothstep(0.003, 0.065, v.waterDepth);
@@ -816,6 +883,7 @@ export function createEstuaryRender(
       const mistColO = coastalMistColor(sunDir, sunSettingsH.sunColor, sunIntO, viewVec);
       const mistAmtO = coastalMistFactor(v.world, p.tideY, dist, p.time, sunElev, isDayO);
       col = std.mix(col, mistColO, mistAmtO);
+      col = applyAerial(col, v.world);
       return Seen({ color: d.vec4f(col, 1) });
     },
     color: passes.shaded,
@@ -834,6 +902,7 @@ export function createEstuaryRender(
     },
     destroy() {
       gridIndexBuf.destroy();
+      curvBuf.destroy();
     },
   };
 }
