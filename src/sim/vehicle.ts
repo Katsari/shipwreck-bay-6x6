@@ -74,6 +74,7 @@ export interface VehicleTelemetry {
 }
 
 const GRAVITY = 9.81;
+const TRACTION_DAMPER = 4800;
 const WATER_DENSITY = 1025; // coastal seawater kg/m^3
 
 /** Upper roll-cage & bumper collision points so the 6x6 can tumble and rest realistically upside-down. */
@@ -308,7 +309,11 @@ export class AmphibiousRover {
     const maxSpeed = this.diffLock ? this.tireMode.maxSpeed * 0.58 : this.tireMode.maxSpeed;
     const driveTorquePerWheel = this.diffLock ? 8200 : 5800; // N at tire patch
     const springK = 28000;
-    const damperC = 4800;
+    // Asymmetric dampers: soft bump soaks up ruts and tussocks, firm rebound stops pogoing (zeta ~0.30 / ~0.55)
+    const damperBump = 3600;
+    const damperRebound = 6600;
+    // Per-axle anti-roll bars resist body roll without stiffening single-wheel articulation
+    const antiRollK = 16000;
     const restTravel = 0.34;
 
     // Buoyancy degrades as the hull floods in deep open ocean
@@ -384,9 +389,10 @@ export class AmphibiousRover {
         const prevComp = w.compression;
         const targetComp = Math.max(0, Math.min(restTravel, nominalPenetration));
         const compVel = (targetComp - prevComp) / Math.max(dt, 1e-4);
+        // Traction load estimate keeps the original symmetric damper so tuned grip and top speed are unchanged
         const normalLoad = Math.max(
           (this.mass * GRAVITY) / 6 * 0.65,
-          targetComp * springK + compVel * damperC,
+          targetComp * springK + compVel * TRACTION_DAMPER,
         );
 
         const desiredSpeed = effThrottle * maxSpeed;
@@ -422,9 +428,13 @@ export class AmphibiousRover {
             ? Math.sin(wx * 4.5 + wz * 3.7) * 950 * s.grassDensity
             : 0;
 
+        // Left/right partner on the same axle (wheels are stored as L,R pairs)
+        const partner = this.wheels[i ^ 1];
+        const antiRollF = partner.grounded ? (w.compression - partner.compression) * antiRollK : 0;
+        const suspVel = (w.compression - prevComp) / dt;
         const suspF = Math.max(
           0,
-          effPen * springK + ((w.compression - prevComp) / dt) * damperC + grassChatter,
+          effPen * springK + suspVel * (suspVel > 0 ? damperBump : damperRebound) + antiRollF + grassChatter,
         );
         // Project suspension force along local terrain normal (only compute slope probes when grounded!)
         let slX = rockSlopeX;
@@ -475,7 +485,14 @@ export class AmphibiousRover {
         }
 
         const wheelLatVel = this.vx * wRightX + this.vz * wRightZ;
-        const latForce = -wheelLatVel * 2200 * (soilRes.lateralGrip * (1 - s.grassDensity * 0.18));
+        let latForce = -wheelLatVel * 2200 * (soilRes.lateralGrip * (1 - s.grassDensity * 0.18));
+        // Friction ellipse: a tire spinning hard under drive has less grip left for cornering,
+        // so wheelspin in wet mud lets the tail slide instead of grip being unlimited sideways
+        const latCap = Math.max(tractionCap, normalLoad * 0.95 * soilRes.lateralGrip);
+        const usage = Math.hypot(clampedDrive / Math.max(tractionCap, 1), latForce / Math.max(latCap, 1));
+        if (usage > 1) {
+          latForce /= usage;
+        }
         fx += wRightX * latForce;
         fz += wRightZ * latForce;
         // Authentic lateral cornering rollover torque (center-of-mass lever arm ~0.78 m above tire patch!)
