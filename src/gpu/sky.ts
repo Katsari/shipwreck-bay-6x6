@@ -91,7 +91,7 @@ export const coastalSky = (direction: d.v3f) => {
     const cirrusUv = d.vec2f(uv.x * 1.15 + uv.y * 0.45 + warp.x * 0.6, uv.y * 0.34 + warp.y * 0.35);
     const cirrusMask = std.smoothstep(0.56, 0.78, smoothFbm(cirrusUv)) * 0.32 * std.smoothstep(0.06, 0.30, dir.y);
 
-    // 2) A few light, sculpted coastal cumulus puffs (~20% coverage — airy and open, never crowded!)
+    // 2) Sparse coastal cumulus (~20% coverage to keep the sky open).
     const cumUv = std.add(std.mul(0.82, std.add(uv, std.mul(0.65, warp))), d.vec2f(1.8, -2.1));
     const dBase = smoothFbm(cumUv) + std.smoothstep(0.28, 0.05, dir.y) * 0.08;
     const coverage = std.smoothstep(0.57, 0.67, dBase);

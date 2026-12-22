@@ -22,7 +22,7 @@ import type { SimDebugMode, WaterMudSim } from './water-mud-sim.ts';
 const GRID_QUADS = (SIM_RES - 1) * (SIM_RES - 1);
 const GRID_INDICES = GRID_QUADS * 6;
 
-// Grounded, realistic coastal linear albedos (sun-bleached coastal sand -> damp taupe -> earthy brown mud, NEVER black rings!)
+// Coastal linear albedos: dry sand -> damp taupe -> brown mud (kept clear of black rings).
 const DRY_SAND = srgbToLinear(d.vec3f(0.79, 0.73, 0.61));
 const SAND_WARM = srgbToLinear(d.vec3f(0.82, 0.75, 0.60));
 const SAND_SHELL = srgbToLinear(d.vec3f(0.87, 0.84, 0.76));
@@ -373,7 +373,7 @@ export function createEstuaryRender(
       const mudPatch = std.smoothstep(0.58, 0.92, moisture) * std.smoothstep(0.32, 0.74, nMacro * 0.6 + nMed * 0.4);
       albedo = std.mix(albedo, WET_MUD, mudPatch * 0.75);
 
-      // 2) Saltmarsh turf strictly inside the exact 3D marsh-grass bounds (NEVER paint bare sandbars/causeways green!)
+      // Saltmarsh turf stays inside the 3D marsh-grass bounds so sandbars and causeways remain bare.
       const isMarshZone =
         std.smoothstep(9.5, 13.5, v.world.x) *
         (1.0 - std.smoothstep(82.0, 90.0, v.world.x)) *
@@ -401,7 +401,7 @@ export function createEstuaryRender(
       albedo = std.mix(albedo, PEAT_BANK, marshBank * 0.94);
       albedo = std.mix(albedo, marshCol, marshTop * 0.97);
 
-      // 3) Rolling marram dune turf strictly under dense grass caps (NEVER stain exposed beach or blowout sand green!)
+      // Marram dune turf stays under dense grass caps so exposed beach and blowouts remain bare sand.
       const rightBankTurf =
         std.smoothstep(-18.5, -24.5, v.world.x) *
         std.smoothstep(-30.0, -24.0, v.world.z) *
@@ -413,7 +413,7 @@ export function createEstuaryRender(
       const blowoutFine = perlin2d.sample(std.add(std.mul(0.105, xz), d.vec2f(9.1, -3.5))) * 0.5 + 0.5;
       const bareField = blowoutNoise * 0.68 + blowoutFine * 0.32;
       // Bay-facing (-Z) steeper lower dune flanks expose clean bright dry sand right under the marram crowns
-      // (strictly on sloped flanks — NEVER punch flat bare sand holes on grassy hilltops!)
+      // Restricted to sloped flanks so grassy hilltops stay intact.
       const bayFacing = std.saturate(-v.normal.z * 2.2);
       const slipFaceBlowout =
         bayFacing *
@@ -442,7 +442,7 @@ export function createEstuaryRender(
         ) *
         (1 - sandBlowout) *
         inGrassBounds;
-      // Only paint green turf soil deep under dense 3D grass so sparse edges & bare dunes stay 100% pure coastal sand!
+      // Paint turf soil only under dense 3D grass so sparse edges stay bare coastal sand.
       const duneTurf = std.smoothstep(0.32, 0.78, rawDuneTurf);
 
       const headlandHigh = std.smoothstep(2.4, 6.2, v.world.y);
@@ -494,7 +494,7 @@ export function createEstuaryRender(
         (1 - std.smoothstep(116.0, 122.0, v.world.z));
       albedo = std.mix(albedo, TRACK_DIRT, onTrack * 0.85);
 
-      // Blend matte crushed-earth dirt under tire tracks on grass/dunes; on sand, only darken richly when wet!
+      // Crushed-earth dirt under tracks on turf; sand only darkens strongly when wet.
       const isSand = (1 - marshTop) * (1 - duneTurf) * (1 - cliffMask);
       const rutWetness = std.smoothstep(0.08, 0.55, moisture);
       albedo = std.mix(albedo, TRACK_DIRT, rut * std.max(duneTurf, marshTop) * 0.70);
@@ -502,7 +502,7 @@ export function createEstuaryRender(
       // Lighten dry crumbly sand pushed onto raised berm shoulders
       albedo = std.mix(albedo, SAND_WARM, berm * isSand * (1 - moisture * 0.7) * 0.34);
 
-      // Dry sand ruts get subtle warm crease AO & grain-softened tread; damp/wet sand holds crisp staggered off-road lug blocks!
+      // Dry sand ruts get soft crease AO; damp sand holds crisp lug blocks.
       const lugA = std.sin(xz.x * 18.0 + xz.y * 12.0) * 0.5 + 0.5;
       const lugB = std.sin(xz.x * 12.0 - xz.y * 18.0) * 0.5 + 0.5;
       const treadCrisp = 0.24 + rutWetness * 0.76; // dry loose sand crumbles and softens the lug imprint; damp sand holds it sharp
@@ -614,7 +614,7 @@ export function createEstuaryRender(
       });
       let lit = shading.shade(mat, pt);
 
-      // Subtle warm sand bounce-light in shaded dry sand hollows so shaded sand stays golden-taupe (NEVER icy sky-blue!)
+      // Warm sand bounce in shaded dry hollows so shade stays golden-taupe instead of icy blue.
       const sunSettingsT = shading.settings();
       const sunDirT = std.normalize(sunSettingsT.sunDirection);
       const sunIntH = sunSettingsT.sunIntensity;

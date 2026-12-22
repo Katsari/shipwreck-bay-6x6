@@ -150,7 +150,7 @@ export function createWaterMudSim(root: TgpuRoot, seed = 1337) {
             const falloff = std.pow(1.0 - normR * normR, 0.90);
             const newMud = std.max(baseY - 0.30, st.x - sinkRate * falloff);
             st.x = newMud;
-            // Only force pore water to the surface when the soil is actually damp (tidal mud/sand, NEVER dry upland grass!)
+            // Force pore water to the surface only in damp tidal sand/mud, not dry upland grass.
             if (st.z > 0.28) {
               st.z = std.min(1.0, st.z + falloff * 0.12);
             }
@@ -325,7 +325,7 @@ export function createWaterMudSim(root: TgpuRoot, seed = 1337) {
     }
 
     // Natural angle-of-repose slumping: dry loose sand relaxes smoothly into soft edges,
-    // while cohesive damp sand/mud holds firmer carved rut walls!
+    // Cohesive damp sand and mud hold firmer carved rut walls.
     const avgMud =
       (stateARead.$[iL].x + stateARead.$[iR].x + stateARead.$[iT].x + stateARead.$[iB].x) * 0.25;
     const diff = avgMud - st.x;

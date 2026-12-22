@@ -34,7 +34,7 @@ const SHELL_INDICES = SHELL_QUADS * 6;
 const SHELL_COUNT = 12;
 const SHELL_EXTENT = 158;
 
-// Phase 2: Instanced 3D arching marram & coastal rush tufts for spiky sky/sand silhouettes
+// Instanced 3D arching marram and coastal rush tufts for ridge and shore silhouettes.
 const BLADES_PER_TUFT = 7;
 const VERTS_PER_BLADE = 9; // 2 segments (quad = 6 verts) + tapered tip triangle (3 verts)
 const VERTS_PER_TUFT = BLADES_PER_TUFT * VERTS_PER_BLADE;
@@ -320,7 +320,7 @@ export function createCoastalFlora(
       (1.0 - std.smoothstep(0.32, 0.52, slope));
 
     // 3. Dunes & hills with organic bare pale sand blowouts strictly on sloped flanks (never flat hilltop holes!)
-    // Leaves ~12% pioneer marram density on slip-faces so isolated tufts poke out of pale sand!
+    // Keep ~12% pioneer marram density on slip-faces so sparse tufts break up pale sand.
     const bayFacing = std.saturate(-normalZ * 2.2);
     const slipFaceBlowout =
       bayFacing *
@@ -379,7 +379,7 @@ export function createCoastalFlora(
   };
 
   // Crisp adaptive micro-strand evaluation returning vec3f(hit01, tone, radialSpine01):
-  // Lower frequency (16/m marram, 22/m marsh) + sharper radial spine keeps blades crisp & un-blurred under TAA!
+  // Lower frequency (16/m marram, 22/m marsh) and sharper spine keep blades crisp under TAA.
   const evalMicroStrand = (xz: d.v2f, h: number, biome: number, dist: number, densityBias: number) => {
     'use gpu';
     const distWiden = 1.0 + std.smoothstep(16.0, 105.0, dist) * 0.85;
@@ -536,7 +536,7 @@ export function createCoastalFlora(
         }
       }
 
-      // Per-pixel high-res (~0.8 m) tire flattening & organic sand-edge breakup!
+      // Per-pixel (~0.8 m) tire flattening and sand-edge breakup.
       const stPx = sampleSimState(v.world.x, v.world.z);
       const persistentTrack = std.select(d.f32(0.0), stPx.w, stPx.y < 0.02);
       const flatAmt = std.saturate(std.max(liveFlat, persistentTrack));
@@ -559,7 +559,7 @@ export function createCoastalFlora(
       const dist = std.length(toEye);
 
       // Per-pixel irregular bay-grass tussocks in near/mid field (< 55 m):
-      // Fades smoothly to 0 on distant hills so far dunes stay velvety and fast (60 FPS)!
+      // Fade to 0 on distant hills to hold 60 FPS.
       const nearTuss = 1.0 - std.smoothstep(22.0, 52.0, dist);
       let tussDome = d.f32(0.62);
       let tussToX = d.f32(0.0);
@@ -587,7 +587,7 @@ export function createCoastalFlora(
         v.world.z + tussToZ * splayAmt - 0.28 * archCurve * (1.0 - flatAmt * 0.7) - layZ * shellH,
       );
 
-      // Keep flattened grass mat dense so bare dirt NEVER peeks through inside tire tracks!
+      // Keep the flattened grass mat dense so bare dirt does not peek through tire tracks.
       const densityBias = std.max(organicEdge * (0.76 + tussDome * 0.28), flatAmt * 1.15);
       const res = evalMicroStrand(sampleXZ, shellH, biome, dist, densityBias);
       return res.x < 0.5;
@@ -644,7 +644,7 @@ export function createCoastalFlora(
         std.max(edgeFrac * (0.76 + tussDome * 0.28), flatAmt * 1.15),
       );
       const tone = res.y;
-      const spine = res.z; // 1.0 at blade center spine, 0.0 at blade edge -> crisp anti-blur definition!
+      const spine = res.z; // 1.0 at blade center, 0.0 at edge for crisp anti-blur contrast.
 
       // Reference-matched coastal bay-grass palette: dried lower thatch -> olive/sage body -> wheat/russet crown tips
       const marramGreen = std.mix(MARRAM_OLIVE, MARRAM_SAGE, nPatch * 0.65);
@@ -653,7 +653,7 @@ export function createCoastalFlora(
       const marshBody = std.mix(MARSH_OLIVE, MARSH_GOLD, std.smoothstep(0.36, 0.84, tone + tussDome * 0.12));
       const bodyCol = std.mix(marramBody, marshBody, biome);
 
-      // Warm-feather root color at the sand transition so edge wisps NEVER look like black pepper dots!
+      // Feather root color toward sand at edges so wisps do not read as dark speckle.
       const rootCol = std.mix(GRASS_EDGE_WARM, GRASS_ROOT, edgeFrac);
       let col = std.mix(rootCol, bodyCol, std.smoothstep(0.0, 0.40, shellH));
       // Dried coastal thatch layer in lower 30% of tall dune marram clumps
@@ -700,7 +700,7 @@ export function createCoastalFlora(
       const ambient = std.mul(shellAo * (0.45 + 0.55 * nrm.y), skyFill);
       let lit = std.mul(col, std.add(ambient, std.mul(shellAo, directSun)));
 
-      // Crisp glossy wet sunlight sheen when grass is soaked by wet tires or pushed waves!
+      // Wet specular sheen when grass is soaked by wet tires or waves.
       const halfVec = std.normalize(std.add(sunDir, viewDir));
       const wetSpec = std.pow(std.saturate(std.dot(nrm, halfVec)), 36.0) * wetness * sunVis * sunInt * (0.55 + spine * 0.45);
       lit = std.add(lit, std.mul(wetSpec, sunSet.sunColor));
@@ -726,7 +726,7 @@ export function createCoastalFlora(
     },
   };
 
-  // Phase 2: Instanced 3D Arching Bay-Grass & Marram Tufts for spiky crest & shore silhouettes
+  // Instanced 3D arching bay-grass and marram tufts for crest and shore silhouettes.
   const heroTufts = buildHeroTufts(seed);
   const tuftCount = heroTufts.length;
   const tuftBuf = root

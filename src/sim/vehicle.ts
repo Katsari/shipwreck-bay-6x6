@@ -550,7 +550,7 @@ export class AmphibiousRover {
     const floating = groundedCount <= 1 && submergedVolumeTotal > 0.75;
     const airborne = groundedCount === 0 && !floating && upY > 0.25;
 
-    // 6-DOF roof-cage & upper hull contact points (only evaluated when tilted/low/airborne — skips 8 samples during flat driving!)
+    // 6-DOF roof-cage and upper-hull contacts (evaluated only when tilted, low, or airborne to skip 8 samples on flat ground).
     let hullImpact = 0;
     const centerSample = field.sample(this.x, this.z, this.sampleScratch);
     if (upY < 0.88 || groundedCount < 4 || this.y < centerSample.bedY + 0.35) {
@@ -635,7 +635,7 @@ export class AmphibiousRover {
       tauYaw += (targetYawRate - this.yawRate) * 7500;
     }
 
-    // Authentic angular damping: NO magic righting spring on land/air so steep dunes can genuinely flip the 6x6!
+    // Natural angular damping with no artificial righting spring on land or air so steep dunes can roll the rover.
     if (floating) {
       // Gentle buoyant metacentric stability when floating in deep water
       tauPitch += -this.pitch * 4800 - this.pitchRate * 3200;
@@ -738,7 +738,7 @@ export class AmphibiousRover {
     this.rollRate = Math.max(-5.5, Math.min(5.5, this.rollRate));
 
     this.yaw += this.yawRate * dt;
-    // Wide pitch (±78°) and FULL 360° roll so the 6x6 can genuinely launch nose-high and turn completely over!
+    // Wide pitch (±78 deg) and full 360 deg roll allow nose-high launches and complete rollovers.
     this.pitch = Math.max(-1.36, Math.min(1.36, this.pitch + this.pitchRate * dt));
     this.roll += this.rollRate * dt;
     if (this.roll > Math.PI) this.roll -= Math.PI * 2;

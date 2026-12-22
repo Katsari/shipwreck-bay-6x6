@@ -14,10 +14,10 @@ Guidance for coding agents working in **Shipwreck Bay 6x6**.
 
 ## Architecture & Layer Boundaries
 Imports must only flow downward:
-1. `src/ui/` & `src/main.ts` — HUD, Tweakpane lab, input, bootstrap
-2. `src/audio/` — Web Audio controller (`public/audio/estuary-worklet.js`)
-3. `src/gpu/` — TypeGPU render passes, compute sim, terrain, water, sky, props, shipwreck, headlands
-4. `src/sim/` — Pure TypeScript physics, bathymetry (`baseEstuaryHeight`), colliders, game loop (**zero GPU/DOM imports**, unit-tested in Node)
+1. `src/ui/` & `src/main.ts`: HUD, Tweakpane lab, input, bootstrap
+2. `src/audio/`: Web Audio controller (`public/audio/estuary-worklet.js`)
+3. `src/gpu/`: TypeGPU render passes, compute sim, terrain, water, sky, props, shipwreck, headlands
+4. `src/sim/`: Pure TypeScript physics, bathymetry (`baseEstuaryHeight`), colliders, game loop (**zero GPU/DOM imports**, unit-tested in Node)
 
 Key invariants:
 - **Single source of truth:** `baseEstuaryHeight` in `src/sim/estuary-field.ts` drives both CPU 6x6 physics and the initial GPU shallow-water/mud grid.

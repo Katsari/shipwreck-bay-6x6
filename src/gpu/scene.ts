@@ -308,7 +308,7 @@ export async function createEstuaryScene(
         const fadeIn = std.smoothstep(0.0, 0.12, ageT);
         const fadeOut = 1.0 - std.smoothstep(0.35, 1.0, ageT);
         const alpha = std.saturate(wisp * particle.color.w * fadeIn * fadeOut);
-        // Dynamically light spray/mud droplets from live sun/moon settings so splashes never glow white at night!
+        // Light droplets from live sun/moon state so splashes do not glow white at night.
         const sSet = shading.settings();
         const isDayP = std.smoothstep(0.28, 0.55, sSet.sunIntensity);
         const sunElP = std.normalize(sSet.sunDirection).y;
@@ -327,7 +327,7 @@ export async function createEstuaryScene(
   });
 
   // Volumetric low-lying coastal sea-mist veils drifting lazily over creeks, sandbars & shipwreck hull.
-  // Dynamically lit on the GPU from live sun settings so they adapt immediately from noon to golden hour to night!
+  // Lit on the GPU from live sun state to track noon, golden hour, and night.
   const seaMist = particles.create(root, view, {
     capacity: 120,
     step: simClock.step,
@@ -812,7 +812,7 @@ export async function createEstuaryScene(
               life: 0.52,
             });
           } else if (w.grounded && w.grassDensity > 0.20 && speed > 1.4) {
-            // Driving through bay grass: flick crisp chopped olive/straw grass blades instead of sand dust!
+            // Kick up chopped olive/straw blades on bay grass instead of sand dust.
             const backX = -Math.sin(rover.yaw);
             const backZ = -Math.cos(rover.yaw);
             const isStraw = (i & 1) === 1;
@@ -833,7 +833,7 @@ export async function createEstuaryScene(
             });
           }
 
-          // Sunlit dry-sand dust wake behind grounded wheels ONLY on exposed sand/dirt (NEVER on grass, water, or slipway!)
+          // Dry-sand dust wake behind grounded wheels on exposed sand/dirt only.
           const sandExposure = Math.max(0, 1.0 - w.grassDensity * 4.5);
           if (
             w.grounded &&

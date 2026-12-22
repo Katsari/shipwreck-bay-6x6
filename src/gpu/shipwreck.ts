@@ -414,7 +414,7 @@ export function createShipwreck(
   addWeathered(boxMesh, -2.02, 2.74, 0.4, 0.18, 0.10, 7.6, HULL_TIMBER);
   addWeathered(boxMesh, 2.02, 2.74, 0.4, 0.18, 0.10, 7.6, HULL_TIMBER);
 
-  // 3. Detailed Multi-Pane Wheelhouse with Real Recessed Interior Depth!
+  // 3. Multi-pane wheelhouse with recessed interior depth.
   // Lower solid cabin bulkhead walls (below window sill y = 2.95)
   addWeathered(boxMesh, 0, 2.42, -2.2, 2.66, 1.06, 2.96, CABIN_CREAM);
   // Dark interior cabin core (recessed inside so windows look into a real shadowed wheelhouse!)

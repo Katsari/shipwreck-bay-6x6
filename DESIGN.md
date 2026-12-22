@@ -161,7 +161,7 @@ Surfaces declare elevation once through a single `1px` translucent hairline bord
 
 ## Shapes
 
-- **Full pills (`999px`):** Small controls and readouts — waypoint pill, drivetrain status pills, keycap bar, beacon dots, and the `3px` tide progress hairline.
+- **Full pills (`999px`):** Small controls and readouts (waypoint pill, drivetrain status pills, keycap bar, beacon dots, and the `3px` tide progress hairline).
 - **Panels & Dialogs (`12px` / `14px`):** Tide instrument card (`12px`) and crossing completion / WebGPU notice dialogs (`14px`).
 - **Buttons & Keycaps (`10px` / `4px`):** Tactile dialog buttons (`10px`) and inline keyboard caps (`4px`).
 

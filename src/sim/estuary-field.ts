@@ -132,7 +132,7 @@ export function baseEstuaryHeight(x: number, z: number, seed = 1337): number {
   }
 
   // Sculpted rolling marram grass dunes along the right shore (-X, z in [26, 150])
-  // Lower, hummocky coastal sand dunes (2.5-5.5 m) with wind-sculpted bumpy crests matching the reference!
+  // Hummocky coastal sand dunes (2.5 to 5.5 m) with wind-sculpted crests.
   const rightDuneX = smoothstep(-7, -22, x) * (1 - westSea);
   const duneBand = smoothstep(26, 48, z) * (1 - northSea) * rightDuneX;
   const windWarp = noise2D(x * 0.042, z * 0.042, seed + 17) * 4.8;
@@ -149,7 +149,7 @@ export function baseEstuaryHeight(x: number, z: number, seed = 1337): number {
   h += smoothstep(0.16, 0.54, rightFgBank) * 1.35 * (1 - outerSea);
 
   // Bridge-island rolling coastal dune hummocks around SLIPWAY.zEnd (x = -25, z = 46):
-  // creates undulating 3-5.5 m sand dunes with a sandy track saddle, NOT a giant smooth mountain!
+  // Undulating 3 to 5.5 m sand dunes with a central track saddle.
   {
     // Inner-left low dune mound beside the bridge landing
     const lx = (x + 14.5) / 8.0;
@@ -181,11 +181,11 @@ export function baseEstuaryHeight(x: number, z: number, seed = 1337): number {
   h += rightOverlook * (2.6 + fbm2D(x * 0.030, z * 0.030, seed + 73) * 1.85);
 
   // === EXPANDED DRIVABLE LANDMARKS & STEEP JUMPABLE DUNES ===
-  // 1) Steep Dune Kicker #1 tucked behind the right-flank bridge dunes (-46, 66): smooth approach, sharp 8 m launch crest!
+  // 1) Dune kicker behind the right-flank bridge dunes (-46, 66): smooth approach, 8 m launch crest.
   {
     const dx = (x + 46) / 18;
     const dz = (z - 66) / 13;
-    const asymZ = dz < 0 ? dz * 0.72 : dz * 1.45; // gentler south ramp, steeper north drop-off for big jumps!
+    const asymZ = dz < 0 ? dz * 0.72 : dz * 1.45; // gentler south ramp, steeper north drop-off
     const kicker1 = Math.exp(-(dx * dx + asymZ * asymZ));
     h += kicker1 * 6.5 * (1 - outerSea);
   }
@@ -211,7 +211,7 @@ export function baseEstuaryHeight(x: number, z: number, seed = 1337): number {
   }
 
   // 4) Far-Left Coastal Headland Ridge (x in [+52, +145], z in [88, 155]):
-  // Leaves the central vista directly behind the shipwreck OPEN to the turquoise estuary & ocean horizon!
+  // Keep the central vista behind the shipwreck open to the bay and horizon.
   {
     const farLeftHeadland =
       smoothstep(86, 118, z) *
@@ -248,7 +248,7 @@ export function baseEstuaryHeight(x: number, z: number, seed = 1337): number {
   const spitBar = Math.exp(-(dxSpit * dxSpit + dzSpit * dzSpit));
   h += spitBar * 0.80;
 
-  // Central shipwreck sandbar (x ~ 0, z ~ 14) — shipwreck sits at its back edge partly in the water!
+  // Central shipwreck sandbar (x ~ 0, z ~ 14), with the hull half-submerged at its back edge.
   const dxWreck = (x - 0) / 13.5;
   const dzWreck = (z - 14) / 9.5;
   const wreckBar = Math.exp(-(dxWreck * dxWreck + dzWreck * dzWreck));

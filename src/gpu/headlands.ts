@@ -13,7 +13,7 @@ const CLIFF_SLATE = srgbToLinear(d.vec3f(0.36, 0.35, 0.33));
 const CLIFF_WARM = srgbToLinear(d.vec3f(0.55, 0.47, 0.36));
 const CLIFF_CREVICE = srgbToLinear(d.vec3f(0.16, 0.15, 0.14));
 
-// Subtle dark-attenuated distant coastal air tint (stays natural after PBR sun lighting — NEVER glows like a glacier!)
+// Dark-attenuated distant coastal air tint so headlands stay muted under PBR sun lighting.
 const DIST_AIR_DAY = srgbToLinear(d.vec3f(0.24, 0.32, 0.39));
 const DIST_AIR_GOLD = srgbToLinear(d.vec3f(0.34, 0.25, 0.20));
 const DIST_AIR_NIGHT = srgbToLinear(d.vec3f(0.03, 0.05, 0.10));
@@ -83,7 +83,7 @@ function buildCoastalHeadlandMesh(
   const indices: number[] = [];
 
   const heightAt = (u: number, v: number) => {
-    // Solid outer perimeter skirt below sea level so there are NEVER floating gaps/arches
+    // Solid outer skirt below sea level to prevent floating gaps along the horizon.
     if (u <= 0.001 || u >= 0.999 || v <= 0.001 || v >= 0.999) return -2.4;
 
     // Asymmetric coastal promontory ending in a bold, steep sea-cliff headland nose
@@ -163,7 +163,7 @@ export function createCoastalHeadlands(
   noiseCache: { inject(): any },
   timeUniform: TgpuUniform<d.F32>,
 ) {
-  // 1) Sweeping distant Cornish coastal headland far across the deep sea bay (unreachable by rover — deep sea sinks first)
+  // Distant coastal headland across the deep bay (unreachable before deep-sea flood).
   const mainPromontory = pool.add({
     meshes: [buildCoastalHeadlandMesh(520, 180, 44, 17, 'right')],
     images: [],

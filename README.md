@@ -2,14 +2,14 @@
 
 A water and mud simulation with a 6x6 rover.
 
-**[Play Live Demo](https://shipwreck-bay-6x6.katsari.workers.dev)**
+**[Play Live Demo](https://shipwreck-bay-6x6.mgabriela.com)**
 
 ![Shipwreck Bay 6x6](media/shipwreck-bay-6x6-v3.jpg)
 
 Shipwreck Bay 6x6 puts you in an amphibious 6x6 rover inside a 280 m bay. Drive past all 8 beacons before the tide floods the sandbars, then climb the wooden ramp to the hills. Everything runs in custom WebGPU code with **TypeGPU**, **@typegpu/kit**, and procedural **AudioWorklet** sound, with no game engine.
 
 ## How to Play
-Drive past all **8 red-and-white channel beacons** before the tide floods the sandbars, then climb the wooden ramp to finish the crossing (or choose **Continue Exploring** to freeride).
+Drive past all **8 red-and-white channel beacons** before the tide floods the sandbars, then climb the wooden ramp to finish the crossing (or pick **Continue Exploring** to freeride).
 
 | Key | Action |
 |---|---|
@@ -45,13 +45,13 @@ npm run dev
 
 ## Checks & Build
 ```bash
-npm run test:sim     # Run simulation physics & game tests
+npm run test:sim     # Run simulation physics and game tests
 npm run typecheck    # TypeScript type check
 npm run build        # Build production assets into dist/
 ```
 
 ## Deploy to Cloudflare Workers
-Configured in `wrangler.jsonc` as a Cloudflare Workers static site serving `./dist`:
+Configured in `wrangler.jsonc` as a static site serving `./dist`:
 
 ```bash
 npm run build

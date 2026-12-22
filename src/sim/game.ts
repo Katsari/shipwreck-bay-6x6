@@ -108,7 +108,7 @@ export class EstuaryGame {
       }
     }
 
-    // Finish on the high-ground timber slipway once ALL channel beacons have been tagged!
+    // Finish on the high-ground timber slipway once all channel beacons are tagged.
     if (
       this.mode === 'crossing' &&
       this.beaconsTaggedCount >= this.field.beacons.length &&
