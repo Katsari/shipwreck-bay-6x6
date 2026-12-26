@@ -8,7 +8,7 @@ A water and mud simulation with a 6x6 rover.
 
 Shipwreck Bay 6x6 puts you in an amphibious 6x6 rover inside a 280 m bay. Drive past all 8 beacons before the tide floods the sandbars, then climb the wooden ramp to the hills. Everything runs in custom WebGPU code with **TypeGPU**, **@typegpu/kit**, and procedural **AudioWorklet** sound, with no game engine.
 
-## How to Play
+## How to play
 Drive past all **8 red-and-white channel beacons** before the tide floods the sandbars, then climb the wooden ramp to finish the crossing (or pick **Continue Exploring** to freeride).
 
 | Key | Action |
@@ -24,7 +24,7 @@ Drive past all **8 red-and-white channel beacons** before the tide floods the sa
 
 Gamepad supported (`RT`/`LT` throttle & reverse, left stick steer, `A` diff-lock, `LB` tire pressure, `Y` camera).
 
-## How the Simulation Works
+## How the simulation works
 
 ### Soft mud and sand
 Each wheel has independent suspension with asymmetric damping, anti-roll bars, and [Bekker-Wong terramechanics](https://archive.org/details/offtheroadlocomo0000bekk) for sinkage paired with Janosi-Hanamoto shear and a friction ellipse for grip. Wet mud lets tires sink deeper, carve ruts, and slide sideways under wheelspin. Dropping tire pressure from 32 PSI to 10 PSI widens the contact patch, locking the differentials adds grip on dunes and rocks, and steep jumps can roll the rover over.
@@ -35,7 +35,7 @@ Tide and waves solve the [Saint-Venant shallow-water equations](https://doi.org/
 ### Living bay and sky
 Hundreds of thousands of GPU grass blades and coastal shrubs sway in the wind and bend aside as the rover drives through. Cloud shadows drift over the dunes, sea mist pools over the flats, and Rayleigh-Mie haze blends the headlands into the sky from noon to night.
 
-## Local Development
+## Local development
 Requires a desktop browser with WebGPU enabled (Chrome, Edge, or Safari).
 
 ```bash
@@ -43,7 +43,7 @@ npm install
 npm run dev
 ```
 
-## Checks & Build
+## Checks and build
 ```bash
 npm run test:sim     # Run simulation physics and game tests
 npm run typecheck    # TypeScript type check

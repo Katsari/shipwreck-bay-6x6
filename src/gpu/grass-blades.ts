@@ -4,12 +4,12 @@ import { perlin2d } from '@typegpu/noise';
 import { d, std, tgpu, type TgpuRoot } from 'typegpu';
 import { HALF_WORLD, SIM_RES, WORLD_SIZE } from '../sim/estuary-field.ts';
 import {
-  applyAerial,
-  applyCloudShadow,
   cloudShadowAt,
-  coastalMistColor,
   coastalMistFactor,
+  finishAtmosphere,
+  ShadedColor,
 } from './atmosphere.ts';
+import { SIM_CELLS, SIM_WG } from './water-mud-sim.ts';
 import {
   GRASS_ROOT,
   GRASS_SSS_OLIVE,
@@ -40,8 +40,8 @@ const NEAR_LOD_DIST = 11.0;
 const NEAR_HALF = 23.0; // half-size of the dense grid around the camera (m)
 const MID_HALF = 48.0; // half-size of the sparse outer grid (m)
 const VEG_EXTENT = 150.0; // shell grass reaches 158 m; stay inside it
-const WG = 8;
-const CELLS = SIM_RES * SIM_RES;
+const WG = SIM_WG;
+const CELLS = SIM_CELLS;
 
 export type BladeTier = 'high' | 'ultra';
 
@@ -78,10 +78,6 @@ const BladeVertex = d.struct({
   normal: d.vec3f,
   blade: d.vec4f, // t (root 0 -> tip 1), biome, tone, side (-1..1 across the width)
   atmo: d.vec4f, // cloud shadow, mist, flatten, wetness
-});
-
-const Seen = d.struct({
-  color: d.vec4f,
 });
 
 type Injectable = { inject(): Parameters<TgpuRoot['pipe']>[0] };
@@ -357,7 +353,7 @@ export function createGrassBlades(
     segments: number,
     blades: typeof nearRead,
     argsBuf: typeof nearArgsBuf,
-  ): passes.Drawing<typeof BladeVertex, d.Infer<typeof Seen>> => ({
+  ): passes.Drawing<typeof BladeVertex, d.Infer<typeof ShadedColor>> => ({
     label,
     Vertex: BladeVertex,
     primitive: { topology: 'triangle-strip', cullMode: 'none' },
@@ -522,11 +518,8 @@ export function createGrassBlades(
         std.pow(std.saturate(std.dot(nrm, halfVec)), 40.0) * wetness * sunVis * sunInt * (0.5 + spine * 0.5);
       lit = std.add(lit, std.mul(wetSpec, sunSet.sunColor));
 
-      lit = applyCloudShadow(lit, cloudShad, sunElev, isDay);
-      const mistCol = coastalMistColor(sunDir, sunSet.sunColor, sunInt, viewDir);
-      lit = std.mix(lit, mistCol, mistAmt);
-      lit = applyAerial(lit, v.world);
-      return Seen({ color: d.vec4f(lit, 1) });
+      lit = finishAtmosphere(lit, v.world, viewDir, sunDir, sunSet.sunColor, sunInt, cloudShad, mistAmt);
+      return ShadedColor({ color: d.vec4f(lit, 1) });
     },
     color: passes.shaded,
     draw(pass) {

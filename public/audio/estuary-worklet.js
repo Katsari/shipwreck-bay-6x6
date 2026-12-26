@@ -172,7 +172,7 @@ class EstuaryAudioProcessor extends AudioWorkletProcessor {
       const squelchMod = 0.45 + 0.55 * Math.sin(this.crankPhase * 12.566);
       const mud = this.mudLp * squelchMod * mudGain;
 
-      // Soft, low, hushed grass-blade brush (warm band-passed 120–550 Hz rustle, never high-pitched static!)
+      // Soft, low, hushed grass-blade brush (warm band-passed 120 to 550 Hz rustle, never high-pitched static!)
       this.grassLpL += (nL - this.grassLpL) * 0.055;
       this.grassSubL += (this.grassLpL - this.grassSubL) * 0.012;
       this.grassLpR += (nR - this.grassLpR) * 0.055;
@@ -191,7 +191,7 @@ class EstuaryAudioProcessor extends AudioWorkletProcessor {
       const surfL = this.surfLpL * surfEnv * 0.055;
       const surfR = this.surfLpR * surfEnv * 0.055;
 
-      // Occasional distant coastal gull call (soft, far-away pitched glissando every ~10–16s)
+      // Occasional distant coastal gull call (soft, far-away pitched glissando every ~10 to 16s)
       let gullL = 0;
       let gullR = 0;
       this.gullCooldown -= invSr;

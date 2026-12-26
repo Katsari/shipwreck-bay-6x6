@@ -239,20 +239,14 @@ export function createCoastalProps(
   }
   slipwayInstances.flush();
 
-  for (let i = 0; i <= 9; i++) {
-    const t = i / 9;
-    const z = SLIPWAY.zStart + t * slipLen;
-    const y = 0.08 + t * (SLIPWAY.topY - 0.08);
-    for (const side of [-1, 1]) {
-      const px = SLIPWAY.x + side * (SLIPWAY.width * 0.5 + 0.14);
-      staticProps.add(cylMesh, {
-        position: [px, y + 0.35, z],
-        scale: [0.34, 1.48, 0.34],
-        color: [PILING_DARK.x, PILING_DARK.y, PILING_DARK.z],
-        roughness: 0.92,
-        metallic: 0,
-      });
-    }
+  for (const p of layout.slipwayPilings) {
+    staticProps.add(cylMesh, {
+      position: [p.x, p.y + 0.35, p.z],
+      scale: [0.34, 1.48, 0.34],
+      color: [PILING_DARK.x, PILING_DARK.y, PILING_DARK.z],
+      roughness: 0.92,
+      metallic: 0,
+    });
   }
 
   // Clean, grounded red-and-white coastal channel marker posts (zero floating parts)

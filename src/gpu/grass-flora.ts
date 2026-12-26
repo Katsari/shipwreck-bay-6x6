@@ -12,11 +12,10 @@ import {
   WORLD_SIZE,
 } from '../sim/estuary-field.ts';
 import {
-  applyAerial,
-  applyCloudShadow,
   cloudShadowAt,
-  coastalMistColor,
   coastalMistFactor,
+  finishAtmosphere,
+  ShadedColor,
 } from './atmosphere.ts';
 import type { WaterMudSim } from './water-mud-sim.ts';
 
@@ -69,10 +68,6 @@ const ShellVertex = d.struct({
   shellData: d.vec4f, // x = shellH (0..1), y = maxH, z = biome (0=marram, 1=marsh), w = clumpDome (0..1)
   roverBend: d.vec4f, // xy = layDir * liveFlat, z = liveFlat (0..1), w = shell presence (blades take over near the camera)
   atmo: d.vec4f,      // x = cloudShad, y = mistAmt, z = nPatch, w = windWave
-});
-
-const Seen = d.struct({
-  color: d.vec4f,
 });
 
 const TuftInstance = d.struct({
@@ -422,7 +417,7 @@ export function createCoastalFlora(
   };
 
   // Single Instanced Volumetric Shell Drawing (10 shells drawn TOP-TO-BOTTOM for fast depth rejection)
-  const grassDrawing: passes.Drawing<typeof ShellVertex, d.Infer<typeof Seen>> = {
+  const grassDrawing: passes.Drawing<typeof ShellVertex, d.Infer<typeof ShadedColor>> = {
     label: 'coastal-volumetric-grass',
     Vertex: ShellVertex,
     indices: shellIndexBuf,
@@ -713,11 +708,8 @@ export function createCoastalFlora(
       const sssAmt = sssMask * backScatter * sunVis * sunInt * 0.34 * (1.0 - wetness * 0.35);
       lit = std.add(lit, std.mul(sssAmt, std.mul(sssTint, sunSet.sunColor)));
 
-      lit = applyCloudShadow(lit, cloudShad, sunElev, isDay);
-      const mistCol = coastalMistColor(sunDir, sunSet.sunColor, sunInt, viewDir);
-      lit = std.mix(lit, mistCol, mistAmt);
-      lit = applyAerial(lit, v.world);
-      return Seen({ color: d.vec4f(lit, 1) });
+      lit = finishAtmosphere(lit, v.world, viewDir, sunDir, sunSet.sunColor, sunInt, cloudShad, mistAmt);
+      return ShadedColor({ color: d.vec4f(lit, 1) });
     },
     color: passes.shaded,
     inject: () => noiseCache.inject(),
@@ -734,7 +726,7 @@ export function createCoastalFlora(
     .$usage('storage');
   const tuftRead = tuftBuf.as('readonly');
 
-  const tuftDrawing: passes.Drawing<typeof TuftVertex, d.Infer<typeof Seen>> = {
+  const tuftDrawing: passes.Drawing<typeof TuftVertex, d.Infer<typeof ShadedColor>> = {
     label: 'coastal-3d-bay-tufts',
     Vertex: TuftVertex,
     at: (vertexIndex: number, instanceIndex: number) => {
@@ -886,11 +878,8 @@ export function createCoastalFlora(
       const sssTint = std.mix(GRASS_SSS_OLIVE, GRASS_SSS_STRAW, h * 0.6 + tone * 0.4);
       lit = std.add(lit, std.mul(sssAmt, std.mul(sssTint, sunSet.sunColor)));
 
-      lit = applyCloudShadow(lit, cloudShad, sunElev, isDay);
-      const mistCol = coastalMistColor(sunDir, sunSet.sunColor, sunInt, viewDir);
-      lit = std.mix(lit, mistCol, mistAmt);
-      lit = applyAerial(lit, v.world);
-      return Seen({ color: d.vec4f(lit, 1) });
+      lit = finishAtmosphere(lit, v.world, viewDir, sunDir, sunSet.sunColor, sunInt, cloudShad, mistAmt);
+      return ShadedColor({ color: d.vec4f(lit, 1) });
     },
     color: passes.shaded,
     inject: () => noiseCache.inject(),

@@ -49,8 +49,15 @@ export interface DriftwoodDef {
   readonly yaw: number;
 }
 
+export interface SlipwayPilingDef {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+}
+
 export interface WorldPropsLayout {
   readonly colliders: CylinderCollider[];
+  readonly slipwayPilings: SlipwayPilingDef[];
   readonly boulders: BoulderDef[];
   readonly groynePosts: GroynePostDef[];
   readonly driftwood: DriftwoodDef[];
@@ -68,6 +75,7 @@ function hash01(n: number): number {
  */
 export function buildWorldPropsLayout(beacons: readonly BeaconDef[], seed = 1337): WorldPropsLayout {
   const colliders: CylinderCollider[] = [];
+  const slipwayPilings: SlipwayPilingDef[] = [];
   const boulders: BoulderDef[] = [];
   const groynePosts: GroynePostDef[] = [];
   const driftwood: DriftwoodDef[] = [];
@@ -91,6 +99,7 @@ export function buildWorldPropsLayout(beacons: readonly BeaconDef[], seed = 1337
     const y = 0.08 + t * (SLIPWAY.topY - 0.08);
     for (const side of [-1, 1]) {
       const px = SLIPWAY.x + side * (SLIPWAY.width * 0.5 + 0.14);
+      slipwayPilings.push({ x: px, y, z });
       colliders.push({
         x: px,
         z,
@@ -209,5 +218,5 @@ export function buildWorldPropsLayout(beacons: readonly BeaconDef[], seed = 1337
     });
   }
 
-  return { colliders, boulders, groynePosts, driftwood, shipwreck };
+  return { colliders, slipwayPilings, boulders, groynePosts, driftwood, shipwreck };
 }

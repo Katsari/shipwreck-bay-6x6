@@ -9,8 +9,10 @@ import {
 } from '../sim/estuary-field.ts';
 import type { AmphibiousRover } from '../sim/vehicle.ts';
 
-const CELLS = SIM_RES * SIM_RES;
-const WG = 8;
+export const SIM_CELLS = SIM_RES * SIM_RES;
+export const SIM_WG = 8;
+const CELLS = SIM_CELLS;
+const WG = SIM_WG;
 const GROUPS = Math.ceil(SIM_RES / WG);
 
 export const BRIDGE_RES_X = 64;

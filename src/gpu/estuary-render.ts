@@ -16,6 +16,7 @@ import {
   cloudShadowAt,
   coastalMistColor,
   coastalMistFactor,
+  ShadedColor,
 } from './atmosphere.ts';
 import type { SimDebugMode, WaterMudSim } from './water-mud-sim.ts';
 
@@ -81,10 +82,6 @@ const WaterVertex = d.struct({
 const HorizonVertex = d.struct({
   position: d.vec4f,
   world: d.vec3f,
-});
-
-const Seen = d.struct({
-  color: d.vec4f,
 });
 
 export function debugModeToId(mode: SimDebugMode): number {
@@ -223,7 +220,7 @@ export function createEstuaryRender(
   };
 
   // 1. Live Deformable Lagoon Sand, Continuous Saltmarsh Turf & Drivable Headlands Terrain
-  const terrainDrawing: passes.Drawing<typeof TerrainVertex, d.Infer<typeof Seen>> = {
+  const terrainDrawing: passes.Drawing<typeof TerrainVertex, d.Infer<typeof ShadedColor>> = {
     label: 'estuary-terrain',
     Vertex: TerrainVertex,
     indices: gridIndexBuf,
@@ -270,7 +267,7 @@ export function createEstuaryRender(
           d.vec3f(0.1, 0.78, 0.95),
           std.saturate(v.sim.y * 1.4),
         );
-        return Seen({ color: d.vec4f(wCol, 1) });
+        return ShadedColor({ color: d.vec4f(wCol, 1) });
       }
       if (mode === 2) {
         const spd = std.length(v.vel);
@@ -279,7 +276,7 @@ export function createEstuaryRender(
           d.vec3f(1.0, 0.45, 0.1),
           std.saturate(spd * 0.9),
         );
-        return Seen({ color: d.vec4f(vCol, 1) });
+        return ShadedColor({ color: d.vec4f(vCol, 1) });
       }
       if (mode === 3) {
         const disp = v.sim.x;
@@ -289,7 +286,7 @@ export function createEstuaryRender(
           std.add(d.vec3f(0.18, 0.18, 0.2), std.mul(neg, d.vec3f(0.9, 0.2, 0.1))),
           std.mul(pos, d.vec3f(0.15, 0.85, 0.35)),
         );
-        return Seen({ color: d.vec4f(mCol, 1) });
+        return ShadedColor({ color: d.vec4f(mCol, 1) });
       }
       if (mode === 4) {
         const sCol = std.mix(
@@ -297,7 +294,7 @@ export function createEstuaryRender(
           d.vec3f(0.95, 0.72, 0.32),
           std.saturate(v.sim.w * 1.6),
         );
-        return Seen({ color: d.vec4f(sCol, 1) });
+        return ShadedColor({ color: d.vec4f(sCol, 1) });
       }
 
       const toEye = std.sub(cameras.current.$.position, v.world);
@@ -648,7 +645,7 @@ export function createEstuaryRender(
       const mistColT = coastalMistColor(sunDirT, sunSettingsT.sunColor, sunIntH, viewDir);
       const mistAmtT = coastalMistFactor(v.world, params.$.tideY, dist, params.$.time, sunElev, isDayOrSunset);
       lit = std.mix(lit, mistColT, mistAmtT);
-      return Seen({ color: d.vec4f(lit, 1) });
+      return ShadedColor({ color: d.vec4f(lit, 1) });
     },
     color: passes.shaded,
     inject: () => noiseCache.inject(),
@@ -658,7 +655,7 @@ export function createEstuaryRender(
   };
 
   // 2. Crystal-Clear Sunlit Turquoise-Emerald Shallow Water Drawing
-  const waterDrawing: passes.Drawing<typeof WaterVertex, d.Infer<typeof Seen>> = {
+  const waterDrawing: passes.Drawing<typeof WaterVertex, d.Infer<typeof ShadedColor>> = {
     label: 'estuary-water',
     Vertex: WaterVertex,
     indices: gridIndexBuf,
@@ -797,7 +794,7 @@ export function createEstuaryRender(
           edgeFeather * (0.30 + depthFactor * 0.58 + siltCloud * 0.66 + fresnel * 0.52 + foam * 0.92),
         ),
       );
-      return Seen({ color: d.vec4f(color, alpha) });
+      return ShadedColor({ color: d.vec4f(color, alpha) });
     },
     color: passes.shaded,
     inject: () => (cfg) => cfg.pipe(noiseCache.inject()).pipe(sky.inject()),
@@ -807,7 +804,7 @@ export function createEstuaryRender(
   };
 
   // 3. Distant Coastal Ocean Horizon Skirt
-  const horizonDrawing: passes.Drawing<typeof HorizonVertex, d.Infer<typeof Seen>> = {
+  const horizonDrawing: passes.Drawing<typeof HorizonVertex, d.Infer<typeof ShadedColor>> = {
     label: 'horizon-sea',
     Vertex: HorizonVertex,
     at: (vertexIndex: number, _instanceIndex: number) => {
@@ -884,7 +881,7 @@ export function createEstuaryRender(
       const mistAmtO = coastalMistFactor(v.world, p.tideY, dist, p.time, sunElev, isDayO);
       col = std.mix(col, mistColO, mistAmtO);
       col = applyAerial(col, v.world);
-      return Seen({ color: d.vec4f(col, 1) });
+      return ShadedColor({ color: d.vec4f(col, 1) });
     },
     color: passes.shaded,
     inject: () => (cfg) => cfg.pipe(noiseCache.inject()).pipe(sky.inject()),

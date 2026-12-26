@@ -3,7 +3,7 @@ import { cameras, passes, shading } from '@typegpu/kit';
 import { perlin2d, randf } from '@typegpu/noise';
 import { d, std, type TgpuRoot } from 'typegpu';
 import { baseEstuaryHeight, isOnSlipway, SLIPWAY } from '../sim/estuary-field.ts';
-import { applyAerial, applyCloudShadow, cloudShadowAt, coastalMistColor, coastalMistFactor } from './atmosphere.ts';
+import { cloudShadowAt, coastalMistFactor, finishAtmosphere, ShadedColor } from './atmosphere.ts';
 
 // Coastal gorse and heather: low instanced shrubs built procedurally in the vertex shader.
 //
@@ -51,8 +51,6 @@ const ShrubVertex = d.struct({
   data: d.vec4f, // inner-crown AO, height ratio, card seed, stem (1) or sprig card (0)
   look: d.vec4f, // kind, bloom, cloud shadow, mist
 });
-
-const Seen = d.struct({ color: d.vec4f });
 
 type Bush = { posRadius: d.v4f; style: d.v4f };
 
@@ -139,7 +137,7 @@ export function createCoastalShrubs(
     rover: d.vec4f(0, 0, -100, 0),
   });
 
-  const drawing: passes.Drawing<typeof ShrubVertex, d.Infer<typeof Seen>> = {
+  const drawing: passes.Drawing<typeof ShrubVertex, d.Infer<typeof ShadedColor>> = {
     label: 'coastal-gorse-heather',
     Vertex: ShrubVertex,
     primitive: { cullMode: 'none' },
@@ -300,10 +298,8 @@ export function createCoastalShrubs(
       const sss = back * std.smoothstep(0.5, 1.0, ao) * sunVis * sunInt * 0.35 * (1.0 - isStem);
       lit = std.add(lit, std.mul(sss, std.mul(std.mix(SHRUB_SSS, GORSE_BLOOM, bloomMask), s.sunColor)));
 
-      lit = applyCloudShadow(lit, cloudShad, sunDir.y, isDay);
-      lit = std.mix(lit, coastalMistColor(sunDir, s.sunColor, sunInt, viewDir), mistAmt);
-      lit = applyAerial(lit, v.world);
-      return Seen({ color: d.vec4f(lit, 1) });
+      lit = finishAtmosphere(lit, v.world, viewDir, sunDir, s.sunColor, sunInt, cloudShad, mistAmt);
+      return ShadedColor({ color: d.vec4f(lit, 1) });
     },
     color: passes.shaded,
     // Lighting too, because the depth prepass and shadow passes that draw shrubs do not provide it

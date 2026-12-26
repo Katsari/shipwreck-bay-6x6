@@ -110,7 +110,7 @@ export function createLabPane(
   monFolder.addBinding(metrics, 'sinkageCm', { readonly: true, view: 'graph', min: 0, max: 45, label: 'Sink (cm)' });
   monFolder.addBinding(metrics, 'waterDepthM', { readonly: true, label: 'Depth (m)' });
 
-  pane.addButton({ title: 'Reset Delta (R)' }).on('click', () => callbacks.onReset());
+  pane.addButton({ title: 'Reset Crossing (R)' }).on('click', () => callbacks.onReset());
 
   return {
     toggle() {

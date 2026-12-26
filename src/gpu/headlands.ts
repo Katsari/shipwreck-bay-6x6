@@ -2,6 +2,7 @@ import { srgbToLinear } from '@typegpu/color';
 import { cameras, instances, materials, shading, type meshPool } from '@typegpu/kit';
 import { perlin2d } from '@typegpu/noise';
 import { d, std, type TgpuRoot, type TgpuUniform } from 'typegpu';
+import { noise2D } from '../sim/estuary-field.ts';
 import { applyCloudShadow, cloudShadowAt } from './atmosphere.ts';
 
 // Authentic Cornish / Welsh coastal headland & fractured sea-cliff palette
@@ -18,33 +19,12 @@ const DIST_AIR_DAY = srgbToLinear(d.vec3f(0.24, 0.32, 0.39));
 const DIST_AIR_GOLD = srgbToLinear(d.vec3f(0.34, 0.25, 0.20));
 const DIST_AIR_NIGHT = srgbToLinear(d.vec3f(0.03, 0.05, 0.10));
 
-function hash2(ix: number, iz: number, seed: number): number {
-  let n = Math.imul(ix, 374761393) + Math.imul(iz, 668265263) + Math.imul(seed, 1442695041);
-  n = (n ^ (n >>> 13)) | 0;
-  n = Math.imul(n, 1274126177);
-  return ((n ^ (n >>> 16)) >>> 0) / 4294967295;
-}
-
-function vNoise(x: number, z: number, seed: number): number {
-  const ix = Math.floor(x);
-  const iz = Math.floor(z);
-  const fx = x - ix;
-  const fz = z - iz;
-  const ux = fx * fx * (3 - 2 * fx);
-  const uz = fz * fz * (3 - 2 * fz);
-  const a = hash2(ix, iz, seed);
-  const b = hash2(ix + 1, iz, seed);
-  const c = hash2(ix, iz + 1, seed);
-  const dd = hash2(ix + 1, iz + 1, seed);
-  return (a + (b - a) * ux + (c - a) * uz + (a - b - c + dd) * ux * uz) * 2 - 1;
-}
-
 function fbm(x: number, z: number, seed: number, octaves = 5): number {
   let sum = 0;
   let amp = 0.5;
   let freq = 1;
   for (let i = 0; i < octaves; i++) {
-    sum += vNoise(x * freq, z * freq, seed + i * 71) * amp;
+    sum += noise2D(x * freq, z * freq, seed + i * 71) * amp;
     freq *= 2.04;
     amp *= 0.48;
   }
@@ -56,7 +36,7 @@ function ridged(x: number, z: number, seed: number, octaves = 5): number {
   let amp = 0.5;
   let freq = 1;
   for (let i = 0; i < octaves; i++) {
-    const n = 1 - Math.abs(vNoise(x * freq, z * freq, seed + i * 113));
+    const n = 1 - Math.abs(noise2D(x * freq, z * freq, seed + i * 113));
     sum += n * n * amp;
     freq *= 2.15;
     amp *= 0.47;

@@ -122,6 +122,12 @@ test('Game loop tracks rising tide, requires all 8 beacons, and supports Continu
 test('Slipway is clear of boulders and 6x6 wheels climb cleanly onto coastal rocks', () => {
   const field = new CpuEstuaryField(1337);
   const layout = buildWorldPropsLayout(field.beacons, 1337);
+  const pilingColliders = layout.colliders.filter((c) => c.kind === 'piling');
+  assert.equal(layout.slipwayPilings.length, pilingColliders.length);
+  for (let i = 0; i < layout.slipwayPilings.length; i++) {
+    assert.equal(layout.slipwayPilings[i].x, pilingColliders[i].x);
+    assert.equal(layout.slipwayPilings[i].z, pilingColliders[i].z);
+  }
   for (const b of layout.boulders) {
     const onSlipway =
       Math.abs(b.x - SLIPWAY.x) < SLIPWAY.width * 0.5 + b.radiusX &&

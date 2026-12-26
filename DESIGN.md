@@ -10,7 +10,7 @@ colors:
   flood-crimson: "#ef4444"
   slate-canvas: "#0b121a"
   slate-panel: "#0f1822"
-  slate-scrim: "rgba(11, 18, 26, 0.62)"
+  slate-scrim: "rgba(11, 18, 26, 0.50)"
   chalk-ink: "#f4f7fa"
   sea-mist-muted: "rgba(232, 240, 248, 0.72)"
   hairline-border: "rgba(255, 255, 255, 0.13)"
@@ -18,7 +18,7 @@ colors:
 typography:
   display:
     fontFamily: "'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
-    fontSize: "42px"
+    fontSize: "38px"
     fontWeight: 700
     lineHeight: 0.94
     letterSpacing: "-0.03em"
@@ -66,9 +66,9 @@ components:
   tide-card:
     backgroundColor: "{colors.slate-scrim}"
     textColor: "{colors.chalk-ink}"
-    rounded: "{rounded.panel}"
-    padding: "11px 14px"
-    width: "176px"
+    rounded: "10px"
+    padding: "8px 11px"
+    width: "148px"
   finish-card:
     backgroundColor: "{colors.slate-panel}"
     textColor: "{colors.chalk-ink}"
@@ -89,13 +89,13 @@ components:
     padding: "11px 16px"
 ---
 
-# Design System: Shipwreck Bay 6x6
+# Design system: Shipwreck Bay 6x6
 
 ## Overview
 
-**Creative North Star: "The Coastal Field Instrument"**
+**Design direction: coastal field instrument**
 
-Shipwreck Bay 6x6 is a live WebGPU landscape first and an interface second. Every UI element sits lightly over sunlit turquoise water, golden sandbars, and moody coastal skies, receding into quiet, high-contrast marine instrumentation so the player reads terrain, tide, and traction directly from the world.
+Shipwreck Bay 6x6 is a live WebGPU 3D estuary first and an interface second. Every UI element sits lightly over sunlit turquoise water, golden sandbars, and moody coastal skies, receding into quiet, high-contrast marine instrumentation so the player reads terrain, tide, and traction directly from the world.
 
 Surfaces use restrained dark translucent coastal slate paired with crisp tabular numbers and a single warm expedition-amber accent echoing the 6x6 rover. The system rejects heavy chrome, stacked eyebrows, decorative glow, and noisy borders.
 
@@ -134,56 +134,56 @@ The palette anchors dark marine slate neutrals against warm expedition amber and
 
 **Display & Body Font:** Inter, with system sans-serif fallback (`system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif`).
 
-**Character:** Clean, neutral geometric sans-serif that stays razor-sharp at 12–14px over live 3D motion, paired with `font-variant-numeric: tabular-nums` so speed, distance, tide, and clock values never jitter horizontally.
+**Character:** Clean, neutral geometric sans-serif that stays razor-sharp at 12 to 14px over live 3D motion, paired with `font-variant-numeric: tabular-nums` so speed, distance, tide, and clock values never jitter horizontally.
 
 ### Hierarchy
-- **Display** (`700`, `42px`, `0.94` line-height, `-0.03em` tracking): Live vehicle speed readout at bottom-left.
+- **Display** (`700`, `38px`, `0.94` line-height, `-0.03em` tracking): Live vehicle speed readout at bottom-left.
 - **Headline** (`700`, `20px`, `1.2` line-height, `-0.02em` tracking): Crossing result heading (`Gold Crossing`, `Silver Crossing`, etc.) with no eyebrow above it.
 - **Body** (`500`, `14px`, `1.5` line-height): Finish score rows, dialog actions, and fallback notice copy.
 - **Label** (`600`, `12px`, `1.3` line-height): Waypoint name, tide title, status pills, and keycap hints.
 
-**The No-Monospace-Costume Rule.** Use proportional sans with `tabular-nums` for telemetry; never switch prose or headings to monospace just to look technical.
+**The No-Monospace-Costume Rule.** Use proportional sans with `tabular-nums` for telemetry; never switch prose or headings to monospace to look technical.
 
 ## Layout
 
-Four quiet corner anchors frame the open center of the 3D viewport with `20px` vertical and `22px` horizontal outer margins:
-- **Top-left:** Waypoint pill (`Sandbar Spit 22 m`), 8 beacon indicator dots, and transient tag/flood pills.
-- **Top-right:** Compact `176px` tide and elapsed-time card.
-- **Bottom-left:** Speed readout paired with drivetrain pills (`32 PSI`, `Open Diff`, `Floating`).
-- **Bottom-right:** Single-line keycap hint bar (`WASD`, `Shift`, `Space`, `C`, `R`, `Tab`), hidden below `780px` viewport width.
+Four quiet corner anchors frame the open center of the 3D viewport with `18px` vertical and `20px` horizontal outer margins:
+- **Top-left:** Waypoint pill (`Sandbar Spit 22 m`), 8 beacon indicator dots, and transient tag, flood, or overturned warning pills.
+- **Top-right:** Compact `148px` tide and elapsed-time card (`136px` below `780px` viewport width).
+- **Bottom-left:** Speed readout paired with drivetrain pills (`32 PSI`, `Open Diff`, `Floating`, `Airborne`).
+- **Bottom-right:** Collapsible `Controls` toggle button opening a `206px` shortcut popover (`WASD`, `Shift`, `Space`, `C`, `F`, `R`, `H`, `Tab`, also toggled with `?`), hidden below `780px` viewport width.
 - **Center modal (on completion only):** Centered `368px` max-width completion card over a `10px` blurred scrim.
 
-## Elevation & Depth
+## Elevation and depth
 
-Surfaces declare elevation once through a single `1px` translucent hairline border (`{colors.hairline-border}` or `{colors.hairline-strong}`) combined with `backdrop-filter: blur(8px–10px)` over the live canvas. Floating HUD cards do not stack drop shadows on top of borders; only the bare speed numeral carries a soft legibility text shadow (`0 2px 10px rgba(7, 13, 20, 0.55)`).
+Surfaces declare elevation once through a single `1px` translucent hairline border (`{colors.hairline-border}` or `{colors.hairline-strong}`) combined with `backdrop-filter: blur(8px to 10px)` over the live canvas. Floating HUD cards do not stack drop shadows on top of borders; only the bare speed numeral carries a soft legibility text shadow (`0 2px 10px rgba(7, 13, 20, 0.55)`).
 
 **The Single-Boundary Rule.** Never combine a `1px` border with a wide drop shadow on HUD panels or dialogs.
 
 ## Shapes
 
-- **Full pills (`999px`):** Small controls and readouts (waypoint pill, drivetrain status pills, keycap bar, beacon dots, and the `3px` tide progress hairline).
-- **Panels & Dialogs (`12px` / `14px`):** Tide instrument card (`12px`) and crossing completion / WebGPU notice dialogs (`14px`).
-- **Buttons & Keycaps (`10px` / `4px`):** Tactile dialog buttons (`10px`) and inline keyboard caps (`4px`).
+- **Full pills (`999px`):** Small controls and readouts (waypoint pill, drivetrain status pills, controls toggle, beacon dots, and the `2px` tide progress hairline).
+- **Panels and dialogs (`10px` to `14px`):** Tide instrument card (`10px`), controls popover (`12px`), and crossing completion / WebGPU notice dialogs (`14px`).
+- **Buttons and keycaps (`10px` / `4px`):** Tactile dialog buttons (`10px`) and inline keyboard caps (`4px`).
 
 ## Components
 
-### Waypoint Pill & Beacon Dots
-- **Shape:** Full pill (`999px`) with inline SVG compass chevron (`14px`) and a horizontal row of `8px` beacon dots beneath.
+### Waypoint pill and beacon dots
+- **Shape:** Full pill (`999px`) with inline SVG compass chevron (`14px`) and a horizontal row of `6px` beacon dots beneath.
 - **States:** Untagged dots sit at muted translucent white; tagged dots fill with Beacon Teal and scale to `1.12`.
 
-### Tide & Clock Card
-- **Shape:** Rounded panel (`12px`), `176px` wide, `11px 14px` padding.
-- **Content:** Tide height (`+0.05 m`), `3px` Tidal Sky progress bar, and mode + tabular clock row.
+### Tide and clock card
+- **Shape:** Rounded panel (`10px`), `148px` wide, `8px 11px` padding.
+- **Content:** Tide height (`+0.05 m`), `2px` Tidal Sky progress bar, and mode + tabular clock row.
 
-### Drivetrain Pills
-- **Shape:** Full pills (`999px`), `5px 10px` padding.
-- **States:** Neutral slate at rest (`32 PSI`, `Open Diff`); flips to solid Expedition Amber with dark ink when active (`10 PSI`, `Diff Locked`); Tidal Sky when floating.
+### Drivetrain pills
+- **Shape:** Full pills (`999px`), `4px 9px` padding.
+- **States:** Neutral slate at rest (`32 PSI`, `Open Diff`); flips to solid Expedition Amber with dark ink when active (`10 PSI`, `Diff Locked`, `Airborne`); Tidal Sky when floating.
 
-### Crossing Complete Card
+### Crossing complete card
 - **Shape:** Solid Slate Panel (`14px` radius), `24px` padding, `368px` max width.
 - **Structure:** Result heading + right-aligned tabular score on one row, hairline-divided 3-row breakdown (`Beacons`, `Time`, `Beat the Tide`), and two stacked actions: primary **Continue Exploring** (Expedition Amber) and secondary **New Crossing** (ghost border with `R` keycap). `Escape` dismisses to Continue Exploring.
 
-## Do's and Don'ts
+## Do's and don'ts
 
 ### Do:
 - **Do** keep every HUD element anchored to the four corners so the center of the estuary stays unobstructed.

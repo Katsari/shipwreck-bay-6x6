@@ -196,6 +196,29 @@ export const applyAerial = (lit: d.v3f, position: d.v3f) => {
   return std.add(std.mul(lit, air.through), air.added);
 };
 
+/** Shared single-target fragment output struct used by custom shaded passes. */
+export const ShadedColor = d.struct({
+  color: d.vec4f,
+});
+
+/** Applies cloud shadows, coastal sea-mist, and aerial perspective in one pass. */
+export const finishAtmosphere = (
+  lit: d.v3f,
+  worldPos: d.v3f,
+  viewDir: d.v3f,
+  sunDir: d.v3f,
+  sunCol: d.v3f,
+  sunInt: number,
+  cloudShad: number,
+  mistAmt: number,
+) => {
+  'use gpu';
+  const isDay = std.smoothstep(0.28, 0.55, sunInt);
+  let out = applyCloudShadow(lit, cloudShad, sunDir.y, isDay);
+  out = std.mix(out, coastalMistColor(sunDir, sunCol, sunInt, viewDir), mistAmt);
+  return applyAerial(out, worldPos);
+};
+
 /** Fog hook for the lighting, so every surface shaded by shading.shade gets the same haze. */
 export const aerialFog = (point: shading.Point) => {
   'use gpu';
